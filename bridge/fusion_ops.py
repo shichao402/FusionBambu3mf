@@ -201,10 +201,61 @@ def structure():
     return nodes
 
 
+def _collect_hidden(occurrence, parent_path, out):
+    name = occurrence.name
+    path = name if not parent_path else parent_path + '/' + name
+    component = occurrence.component
+    if _suppressed(occurrence):
+        out.append({
+            'kind': 'component',
+            'name': name,
+            'componentName': component.name,
+            'path': path,
+            'reason': 'suppressed',
+        })
+        return
+    if not occurrence.isLightBulbOn:
+        out.append({
+            'kind': 'component',
+            'name': name,
+            'componentName': component.name,
+            'path': path,
+            'reason': 'hidden',
+        })
+        return
+    for index in range(component.bRepBodies.count):
+        body = component.bRepBodies.item(index)
+        if not body.isLightBulbOn:
+            out.append({
+                'kind': 'body',
+                'name': body.name,
+                'componentName': component.name,
+                'path': path + '/' + body.name,
+                'reason': 'hidden',
+            })
+    for index in range(occurrence.childOccurrences.count):
+        _collect_hidden(occurrence.childOccurrences.item(index), path, out)
+
+
 def structure_payload():
     _app, design = _design()
+    root = design.rootComponent
+    hidden_nodes = []
+    for index in range(root.occurrences.count):
+        _collect_hidden(root.occurrences.item(index), '', hidden_nodes)
+    for index in range(root.bRepBodies.count):
+        body = root.bRepBodies.item(index)
+        if not body.isLightBulbOn:
+            hidden_nodes.append({
+                'kind': 'body',
+                'name': body.name,
+                'componentName': root.name,
+                'path': body.name,
+                'reason': 'hidden',
+            })
     return {
         'nodes': structure(),
+        'hiddenNodes': hidden_nodes,
         'designIntent': _read_attrs(design),
     }
 

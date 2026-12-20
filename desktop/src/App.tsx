@@ -7,6 +7,7 @@ import {
   getParameters,
   getStructure,
   type Health,
+  type HiddenNode,
   type ParameterInfo,
   type StructureNode,
 } from '@/bridge'
@@ -89,6 +90,7 @@ export default function App() {
   const [bridge, setBridge] = useState<BridgeStatus | null>(null)
   const [parameters, setParameters] = useState<ParameterInfo[]>([])
   const [structure, setStructure] = useState<StructureNode[]>([])
+  const [hiddenNodes, setHiddenNodes] = useState<HiddenNode[]>([])
   const [designIntent, setDesignIntent] = useState<PrintIntentMap>({})
   const [savingIntent, setSavingIntent] = useState(false)
   const [sourcePath, setSourcePath] = useState('')
@@ -113,6 +115,7 @@ export default function App() {
   const lastHealthJsonRef = useRef('')
   const lastParamsJsonRef = useRef('')
   const lastStructureJsonRef = useRef('')
+  const lastHiddenJsonRef = useRef('')
   const lastDesignIntentJsonRef = useRef('')
   const saveTimer = useRef<number | null>(null)
   const saving = useRef<Promise<void> | null>(null)
@@ -155,6 +158,12 @@ export default function App() {
           lastStructureJsonRef.current = structureJson
           setStructure(tree.nodes)
         }
+        const nextHidden = tree.hiddenNodes || []
+        const hiddenJson = JSON.stringify(nextHidden)
+        if (hiddenJson !== lastHiddenJsonRef.current) {
+          lastHiddenJsonRef.current = hiddenJson
+          setHiddenNodes(nextHidden)
+        }
         const nextIntent = tree.designIntent || {}
         const intentJson = JSON.stringify(nextIntent)
         if (intentJson !== lastDesignIntentJsonRef.current) {
@@ -190,6 +199,10 @@ export default function App() {
   }, [notify, refreshBridge, refreshHealth])
 
   const parts = useMemo(() => (project ? listParts(project) : []), [project])
+  const includedPartNames = useMemo(
+    () => parts.map((item) => item.part.metadata.name || item.objectName).filter(Boolean),
+    [parts],
+  )
   const selected = parts.find((item) => item.part.id === selectedPartId)
   const alignment = useMemo(() => computeAlignment(project, structure), [project, structure])
   const intentByPath = useMemo(() => buildIntentByPath(structure), [structure])
@@ -532,6 +545,7 @@ export default function App() {
               selectedId={selectedPartId}
               selected={selected ? { subtype: selected.part.subtype, metadata: selected.part.metadata } : null}
               alignment={alignment}
+              hiddenNodes={hiddenNodes}
               layoutStatus={layoutStatus}
               onSelect={setSelectedPartId}
               onSubtype={(subtype) => patchPart({}, subtype)}
@@ -558,6 +572,7 @@ export default function App() {
             <VariantsPage
               ready={Boolean(project)}
               connected={Boolean(health?.hasDesign)}
+              includedNames={includedPartNames}
               parameters={parameters}
               variants={project?.variants || []}
               plateSize={plateSize}

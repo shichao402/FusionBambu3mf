@@ -46,6 +46,7 @@ function countChanged(variant: VariantRecord, parameters: ParameterInfo[]): numb
 export function VariantsPage(props: {
   ready: boolean
   connected: boolean
+  includedNames: string[]
   parameters: ParameterInfo[]
   variants: VariantRecord[]
   plateSize: [number, number]
@@ -62,6 +63,7 @@ export function VariantsPage(props: {
   const [selectedKey, setSelectedKey] = useState<string>(BASE_KEY)
   const [onlyChanged, setOnlyChanged] = useState(false)
   const [autoPreview, setAutoPreview] = useState(true)
+  const [includeExcluded, setIncludeExcluded] = useState(false)
   const [viewMode, setViewMode] = useState<'assembly' | 'plate'>('assembly')
 
   // Keep selectedKey valid when variants are added/deleted
@@ -92,11 +94,30 @@ export function VariantsPage(props: {
     debounceMs: 380,
   })
 
-  const displayedParts = useMemo(() => {
+  const includedSet = useMemo(() => new Set(props.includedNames), [props.includedNames])
+
+  const excludedCount = useMemo(() => {
+    if (!preview.parts.length || includedSet.size === 0) return 0
+    return preview.parts.filter((part) => !includedSet.has(part.name)).length
+  }, [includedSet, preview.parts])
+
+  const filteredParts = useMemo(() => {
     if (!preview.parts.length) return []
-    if (viewMode === 'plate') return autoLayoutMeshParts(preview.parts, props.plateSize, 8)
-    return preview.parts
-  }, [preview.parts, props.plateSize, viewMode])
+    if (includeExcluded || includedSet.size === 0) return preview.parts
+    const kept = preview.parts.filter((part) => includedSet.has(part.name))
+    return kept.length > 0 ? kept : preview.parts
+  }, [includeExcluded, includedSet, preview.parts])
+
+  const displayedParts = useMemo(() => {
+    if (!filteredParts.length) return []
+    if (viewMode === 'plate') return autoLayoutMeshParts(filteredParts, props.plateSize, 8)
+    return filteredParts
+  }, [filteredParts, props.plateSize, viewMode])
+
+  const visibleDiffs = useMemo(() => {
+    if (includeExcluded || includedSet.size === 0) return preview.partDiffs
+    return preview.partDiffs.filter((d) => includedSet.has(d.name))
+  }, [includeExcluded, includedSet, preview.partDiffs])
 
   const visibleParameters = useMemo(() => {
     if (!selectedVariant || !onlyChanged) return props.parameters
@@ -337,14 +358,29 @@ export function VariantsPage(props: {
                   parts={displayedParts}
                   plateSize={props.plateSize}
                   showPlate={viewMode === 'plate'}
-                  viewKey={viewMode}
-                  diffs={preview.partDiffs.map((d) => d.label)}
+                  viewKey={`${viewMode}:${includeExcluded ? 'all' : 'inc'}`}
+                  diffs={visibleDiffs.map((d) => d.label)}
                   loading={preview.loading}
                   statusText={preview.statusText}
                   errorText={preview.errorText}
                   emptyText={props.connected ? '点击「立即预览」加载 Fusion 实时网格' : '连接 Fusion 后可实时预览变体形状'}
                   actions={(
                     <>
+                      {excludedCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setIncludeExcluded((v) => !v)}
+                          title="显示或隐藏工程中未纳入导出的 Fusion 参考零件"
+                          className={cn(
+                            'rounded-lg border px-2 py-1 text-[11px] font-medium backdrop-blur-sm',
+                            includeExcluded
+                              ? 'border-warn/50 bg-warn/15 text-warn'
+                              : 'border-line/80 bg-panel/85 text-muted hover:text-ink',
+                          )}
+                        >
+                          含未纳入 ({excludedCount})
+                        </button>
+                      )}
                       <div className="flex items-center rounded-lg border border-line/80 bg-panel/85 p-0.5 backdrop-blur-sm">
                         <button
                           type="button"

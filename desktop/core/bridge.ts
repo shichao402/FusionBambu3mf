@@ -23,8 +23,17 @@ export type StructureNode = {
   children: StructureNode[]
 }
 
+export type HiddenNode = {
+  kind: 'component' | 'body'
+  name: string
+  componentName: string
+  path: string
+  reason: 'hidden' | 'suppressed'
+}
+
 export type StructureResponse = {
   nodes: StructureNode[]
+  hiddenNodes?: HiddenNode[]
   designIntent?: Record<string, string>
 }
 

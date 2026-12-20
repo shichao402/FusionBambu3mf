@@ -32,11 +32,20 @@
 
 ## GET /structure
 
-可见组件树。`path` 用 `/` 连接。每个节点附带 `printIntent`（来自 Fusion `Attributes` 分组 `FusionBambu3mf`，Body 覆盖 Component/Occurrence）；顶层附带 `designIntent`（文档级属性）。
+可见组件树。`path` 用 `/` 连接。每个节点附带 `printIntent`（来自 Fusion `Attributes` 分组 `FusionBambu3mf`，Body 覆盖 Component/Occurrence）；顶层附带 `designIntent`（文档级属性）以及 `hiddenNodes`（在 Fusion 中关闭小眼睛或被抑制、因此不会进入导出与对齐列表的组件/实体）。
 
 ```json
 {
   "designIntent": { "material_hint": "PETG" },
+  "hiddenNodes": [
+    {
+      "kind": "component",
+      "name": "参考_水箱:1",
+      "componentName": "参考_水箱",
+      "path": "参考_水箱:1",
+      "reason": "hidden"
+    }
+  ],
   "nodes": [
     {
       "kind": "component",
