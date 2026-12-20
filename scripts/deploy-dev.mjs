@@ -117,12 +117,19 @@ function deployWindows(configPath) {
   const localAppData = process.env.LOCALAPPDATA
   if (!localAppData) fail('没有 LOCALAPPDATA')
   const dest = join(localAppData, productName)
+  const bundleDir = join(desktopDir, 'src-tauri', 'target', 'release', 'bundle', 'nsis')
 
+  rmSync(bundleDir, { recursive: true, force: true })
   run('npx', ['tauri', 'build', '--bundles', 'nsis', '--config', configPath], desktopDir)
 
-  const bundleDir = join(desktopDir, 'src-tauri', 'target', 'release', 'bundle', 'nsis')
-  const setup = readdirSync(bundleDir).find((name) => name.endsWith('-setup.exe'))
+  const candidates = readdirSync(bundleDir).filter((name) => name.endsWith('-setup.exe'))
+  const preferred = candidates.filter((name) => name.startsWith(`${productName}_`))
+  const list = preferred.length ? preferred : candidates
+  const setup = list
+    .map((name) => ({ name, mtimeMs: statSync(join(bundleDir, name)).mtimeMs }))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)[0]?.name
   if (!setup) fail(`没有在 ${bundleDir} 找到安装包`)
+  console.log(`正在安装 ${setup}`)
 
   spawnSync('taskkill', ['/F', '/IM', `${productName}.exe`], { stdio: 'ignore' })
   for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -147,11 +154,16 @@ function deployWindows(configPath) {
 
 function deployMacos(configPath) {
   const dest = join(homedir(), 'Applications', `${productName}.app`)
+  const bundleDir = join(desktopDir, 'src-tauri', 'target', 'release', 'bundle', 'macos')
 
+  rmSync(bundleDir, { recursive: true, force: true })
   run('npx', ['tauri', 'build', '--bundles', 'app', '--config', configPath], desktopDir)
 
-  const bundleDir = join(desktopDir, 'src-tauri', 'target', 'release', 'bundle', 'macos')
-  const app = readdirSync(bundleDir).find((name) => name.endsWith('.app'))
+  const candidates = readdirSync(bundleDir).filter((name) => name.endsWith('.app'))
+  const preferred = candidates.find((name) => name === `${productName}.app`)
+  const app = preferred || candidates
+    .map((name) => ({ name, mtimeMs: statSync(join(bundleDir, name)).mtimeMs }))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)[0]?.name
   if (!app) fail(`没有在 ${bundleDir} 找到 .app`)
 
   spawnSync('pkill', ['-x', productName], { stdio: 'ignore' })

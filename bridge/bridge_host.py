@@ -3,6 +3,7 @@ import queue
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 import adsk.core
 
@@ -94,7 +95,11 @@ class _Handler(BaseHTTPRequestHandler):
         self._dispatch('POST', body)
 
     def _dispatch(self, method, body):
-        path = self.path.split('?', 1)[0]
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        if method == 'GET' and body is None:
+            query = parse_qs(parsed.query)
+            body = {key: vals[-1] for key, vals in query.items() if vals} if query else {}
         done = threading.Event()
         box = {}
         _queue.put((method, path, body, done, box))

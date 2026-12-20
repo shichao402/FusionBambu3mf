@@ -11,8 +11,8 @@ import { ModelViewer } from '@/components/viewer/model-viewer'
 import { computeVariantOverrides, useVariantPreview } from '@/hooks/use-variant-preview'
 import { cn } from '@/lib/cn'
 import type { ParameterInfo } from '@/bridge'
-import { autoLayoutMeshParts } from '../../threemf/layout'
-import type { VariantRecord } from '../../threemf/package'
+import { autoLayoutMeshParts, extractProjectMeshes } from '../../threemf/layout'
+import type { Project3mf, VariantRecord } from '../../threemf/package'
 
 const BASE_KEY = '__base__'
 
@@ -44,12 +44,15 @@ function countChanged(variant: VariantRecord, parameters: ParameterInfo[]): numb
 }
 
 export function VariantsPage(props: {
+  project: Project3mf | null
   ready: boolean
   connected: boolean
+  expectedDocumentId?: string
   includedNames: string[]
   parameters: ParameterInfo[]
   variants: VariantRecord[]
   plateSize: [number, number]
+  onEnsureFusion?: () => void
   onAdd: () => void
   onRename: (index: number, name: string) => void
   onParam: (index: number, name: string, value: string) => void
@@ -89,24 +92,32 @@ export function VariantsPage(props: {
   const preview = useVariantPreview({
     enabled: props.ready && autoPreview,
     connected: props.connected,
+    expectedDocumentId: props.expectedDocumentId,
     overrides: effectiveParams,
     cacheResetKey: baselineSignature,
     debounceMs: 380,
   })
 
+  const fallbackMeshes = useMemo(
+    () => (props.project ? extractProjectMeshes(props.project) : []),
+    [props.project],
+  )
+
   const includedSet = useMemo(() => new Set(props.includedNames), [props.includedNames])
 
+  const activeMeshes = props.connected ? preview.parts : fallbackMeshes
+
   const excludedCount = useMemo(() => {
-    if (!preview.parts.length || includedSet.size === 0) return 0
+    if (!props.connected || !preview.parts.length || includedSet.size === 0) return 0
     return preview.parts.filter((part) => !includedSet.has(part.name)).length
-  }, [includedSet, preview.parts])
+  }, [includedSet, preview.parts, props.connected])
 
   const filteredParts = useMemo(() => {
-    if (!preview.parts.length) return []
-    if (includeExcluded || includedSet.size === 0) return preview.parts
-    const kept = preview.parts.filter((part) => includedSet.has(part.name))
-    return kept.length > 0 ? kept : preview.parts
-  }, [includeExcluded, includedSet, preview.parts])
+    if (!activeMeshes.length) return []
+    if (!props.connected || includeExcluded || includedSet.size === 0) return activeMeshes
+    const kept = activeMeshes.filter((part) => includedSet.has(part.name))
+    return kept.length > 0 ? kept : activeMeshes
+  }, [activeMeshes, includeExcluded, includedSet, props.connected])
 
   const displayedParts = useMemo(() => {
     if (!filteredParts.length) return []
@@ -354,16 +365,29 @@ export function VariantsPage(props: {
 
               {/* Right: fast live 3D preview */}
               <div className="flex min-h-0 w-[410px] shrink-0 flex-col gap-2 xl:w-[490px]">
+                {!props.connected && (
+                  <Notice
+                    tone="info"
+                    text={(
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>离线预览（源 3MF 缓存网格）；实时重算参数需打开绑定文档。</span>
+                        {props.onEnsureFusion && (
+                          <Button size="sm" variant="outline" onClick={props.onEnsureFusion}>打开 Fusion</Button>
+                        )}
+                      </div>
+                    )}
+                  />
+                )}
                 <ModelViewer
                   parts={displayedParts}
                   plateSize={props.plateSize}
                   showPlate={viewMode === 'plate'}
-                  viewKey={`${viewMode}:${includeExcluded ? 'all' : 'inc'}`}
-                  diffs={visibleDiffs.map((d) => d.label)}
-                  loading={preview.loading}
-                  statusText={preview.statusText}
-                  errorText={preview.errorText}
-                  emptyText={props.connected ? '点击「立即预览」加载 Fusion 实时网格' : '连接 Fusion 后可实时预览变体形状'}
+                  viewKey={`${props.connected ? 'live' : 'cached'}:${viewMode}:${includeExcluded ? 'all' : 'inc'}`}
+                  diffs={props.connected ? visibleDiffs.map((d) => d.label) : []}
+                  loading={props.connected && preview.loading}
+                  statusText={props.connected ? preview.statusText : '源 3MF 缓存网格（离线）'}
+                  errorText={props.connected ? preview.errorText : ''}
+                  emptyText={props.connected ? '点击「预览」加载 Fusion 实时网格' : '当前源 3MF 中没有缓存网格'}
                   actions={(
                     <>
                       {excludedCount > 0 && (

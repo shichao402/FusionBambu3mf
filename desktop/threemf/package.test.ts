@@ -1,6 +1,6 @@
 import { unzipSync, strFromU8, strToU8, zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
-import { createFromFusionMesh, derivePackage, dropPartsNamed, fusionMeshName, includeFusionMesh, membersFromAlignment, mergeFusionMesh, nestMembers, nozzleChoice, printChoice, readProject, relativeExportDir, resolveExportDir, setNozzleDiameter, setPrintChoice, toBytes, updatePart } from './package'
+import { createFromFusionMesh, derivePackage, dropPartsNamed, fusionMeshName, includeFusionMesh, membersFromAlignment, mergeFusionMesh, nestMembers, nozzleChoice, paramsFingerprint, printChoice, readProject, readProjectMetaFast, relativeExportDir, resolveExportDir, setNozzleDiameter, setPrintChoice, toBytes, updatePart } from './package'
 import { printerById } from './presets'
 
 function model(objects: { id: string; name: string; z: string }[]): string {
@@ -840,5 +840,49 @@ describe('threemf', () => {
     expect(saved['Metadata/plate_1.gcode']).toBeUndefined()
     expect(saved['Metadata/plate_1.png']).toBeTruthy()
     expect(strFromU8(saved['Metadata/custom_gcode_per_layer.xml'])).not.toContain('id="3"')
+  })
+
+  it('round-trips sourceFusion, parameterSchema, and variantExports cleanly', () => {
+    const created = createFromFusionMesh(pack({
+      '3D/3dmodel.model': model([{ id: '1', name: '滑块', z: '0' }]),
+    }), '水位阀挂架')
+    expect(created.sourceFusion).toBeUndefined()
+    expect(created.parameterSchema).toBeUndefined()
+    expect(created.variantExports).toBeUndefined()
+
+    created.sourceFusion = {
+      documentId: 'urn:adsk.wipprod:dm.lineage:abc123',
+      documentName: '水位阀挂架',
+      projectName: 'Admin Project',
+      folderName: '杂七杂八',
+      f3dFile: '水位阀挂架.f3d',
+      lastBackedUpVersion: 5,
+      lastBackedUpAt: '2026-12-20T15:00:00Z',
+    }
+    created.parameterSchema = [
+      { name: 'rim_width', expression: '21 mm', comment: '壁厚', unit: 'mm' },
+      { name: 'rail_length', expression: '180 mm', comment: '滑轨长度', unit: 'mm' },
+    ]
+    const hash = paramsFingerprint({ rail_length: '200 mm', rim_width: '21 mm' }, created.parameterSchema)
+    created.variantExports = {
+      加长版: {
+        fileName: '加长版.3mf',
+        paramsHash: hash,
+        fusionVersion: 5,
+        exportedAt: '2026-12-20T15:05:00Z',
+      },
+    }
+
+    const packedBytes = toBytes(created)
+    expect(readProjectMetaFast(packedBytes).sourceFusion).toEqual(created.sourceFusion)
+    const reloaded = readProject(packedBytes)
+    expect(reloaded.sourceFusion).toEqual(created.sourceFusion)
+    expect(reloaded.parameterSchema).toEqual(created.parameterSchema)
+    expect(reloaded.variantExports).toEqual(created.variantExports)
+
+    expect(paramsFingerprint(null, created.parameterSchema)).toBe('__original__')
+    expect(paramsFingerprint({ rail_length: '200 mm', rim_width: '21 mm' }, created.parameterSchema))
+      .toBe(paramsFingerprint({ rim_width: '21 mm', rail_length: '200 mm' }, created.parameterSchema))
+    expect(paramsFingerprint({ rim_width: '21 mm' }, created.parameterSchema)).toBe('{}')
   })
 })

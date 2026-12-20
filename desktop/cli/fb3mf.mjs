@@ -29,6 +29,9 @@ function usage() {
   variant list <source.3mf>
   variant set <source.3mf> <name> --param k=v [--param k2=v2 ...]
   variant delete <source.3mf> <name>
+  doc open [--id <urn>] [--name <name>] [--project <proj>] [--f3d <path>]
+  doc close [--id <urn>] [--force]
+  backup-f3d <source.3mf> [--force]
   serve [--port 17891] [--watch-stdin]              启动回环 HTTP JSON API 服务
 `
 }
@@ -61,7 +64,7 @@ function parseFlags(args) {
       continue
     }
     const key = token.slice(2)
-    if (key === 'no-original' || key === 'watch-stdin') {
+    if (key === 'no-original' || key === 'watch-stdin' || key === 'force') {
       flags[key] = true
       continue
     }
@@ -311,6 +314,49 @@ async function main() {
       return
     }
     throw new Error(`未知 variant 子命令 ${sub}`)
+  }
+
+  if (cmd === 'doc') {
+    const [sub, ...restArgs] = tail
+    const { flags } = parseFlags(restArgs)
+    if (sub === 'open') {
+      const result = await bridge.openDocument({
+        documentId: flags.id,
+        documentName: flags.name,
+        projectName: flags.project,
+        f3dPath: flags.f3d,
+      })
+      printJson(result)
+      return
+    }
+    if (sub === 'close') {
+      const result = await bridge.closeDocument({
+        documentId: flags.id,
+        forceDiscard: Boolean(flags.force),
+      })
+      printJson(result)
+      return
+    }
+    throw new Error(`未知 doc 子命令 ${sub}`)
+  }
+
+  if (cmd === 'backup-f3d') {
+    const { positionals, flags } = parseFlags(tail)
+    const sourcePath = positionals[0]
+    if (!sourcePath) throw new Error('缺少 source.3mf 路径')
+    const health = await bridge.getHealth()
+    const { nodes } = await safeStructure(bridge)
+    const { project } = await core.openProject(fs, sourcePath, nodes)
+    const binding = core.resolveBindingState(project, health)
+    const result = await core.backupProjectF3d(bridge, project, sourcePath, {
+      force: Boolean(flags.force),
+      currentVersion: binding.openMatch?.versionNumber ?? null,
+    })
+    if (!result.skipped) {
+      await core.saveProject(fs, sourcePath, project, nodes)
+    }
+    printJson(result)
+    return
   }
 
   if (cmd === 'serve') {

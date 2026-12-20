@@ -21,6 +21,7 @@ import {
   membersFromAlignment,
   nestMembers,
   normalizeExportDir,
+  paramsFingerprint,
   printChoice,
   readProject,
   relativeExportDir,
@@ -28,15 +29,174 @@ import {
   resolveExportDir,
   toBytes,
   updatePart,
+  type CachedParameterRecord,
   type MemberRecord,
   type PartRecord,
   type Project3mf,
+  type SourceFusionRecord,
+  type VariantExportRecord,
   type VariantRecord,
 } from '../threemf/package'
-import { isAbsolutePath } from '../threemf/paths'
+import { isAbsolutePath, parentDir } from '../threemf/paths'
 import type { PrintChoice } from '../threemf/presets'
-import type { BridgeClient, StructureNode, StructureResponse } from './bridge'
+import type { BridgeClient, FusionDocumentInfo, Health, ParameterInfo, StructureNode, StructureResponse } from './bridge'
 import { fileStem, joinFilePath, safeFileName, type FileStore } from './fs'
+
+export type BindingStatus = 'offline' | 'unbound' | 'active' | 'background' | 'closed'
+
+export type FusionBindingState = {
+  status: BindingStatus
+  boundDoc: SourceFusionRecord | null
+  openMatch: FusionDocumentInfo | null
+  activeDoc: FusionDocumentInfo | null
+  openDocuments: FusionDocumentInfo[]
+  canOperateOnFusion: boolean
+  isMismatch: boolean
+}
+
+export function resolveBindingState(project: Project3mf | null, health: Health | null): FusionBindingState {
+  const openDocuments: FusionDocumentInfo[] = health?.openDocuments
+    ? health.openDocuments
+    : health?.activeDocument
+      ? [health.activeDocument]
+      : health?.hasDesign
+        ? [{
+          id: health.documentId || '',
+          name: health.documentName || '',
+          projectName: '',
+          projectId: '',
+          folderName: '',
+          versionNumber: null,
+          isActive: true,
+          isSaved: Boolean(health.documentId),
+          isModified: false,
+          hasDesign: true,
+          hasExternalRefs: false,
+        }]
+        : []
+  const activeDoc = health?.activeDocument ?? openDocuments.find((doc) => doc.isActive) ?? null
+  const boundDoc = project?.sourceFusion?.documentId ? project.sourceFusion : null
+
+  if (!health) {
+    return { status: 'offline', boundDoc, openMatch: null, activeDoc: null, openDocuments: [], canOperateOnFusion: false, isMismatch: false }
+  }
+  if (!boundDoc) {
+    return { status: 'unbound', boundDoc: null, openMatch: activeDoc, activeDoc, openDocuments, canOperateOnFusion: Boolean(activeDoc?.hasDesign ?? health.hasDesign), isMismatch: false }
+  }
+  const openMatch = openDocuments.find((doc) => doc.id === boundDoc.documentId) || null
+  if (!openMatch) {
+    return {
+      status: 'closed',
+      boundDoc,
+      openMatch: null,
+      activeDoc,
+      openDocuments,
+      canOperateOnFusion: false,
+      isMismatch: Boolean(activeDoc && activeDoc.id !== boundDoc.documentId),
+    }
+  }
+  const isActive = openMatch.isActive || activeDoc?.id === openMatch.id
+  return {
+    status: isActive ? 'active' : 'background',
+    boundDoc,
+    openMatch,
+    activeDoc,
+    openDocuments,
+    canOperateOnFusion: openMatch.hasDesign,
+    isMismatch: false,
+  }
+}
+
+export function bindProjectToDocument(project: Project3mf, doc: FusionDocumentInfo): SourceFusionRecord {
+  const prev = project.sourceFusion
+  const sameDoc = prev?.documentId === doc.id
+  const next: SourceFusionRecord = {
+    documentId: doc.id,
+    documentName: doc.name,
+    ...(doc.projectName ? { projectName: doc.projectName } : {}),
+    ...(doc.folderName ? { folderName: doc.folderName } : {}),
+    ...(sameDoc && prev?.f3dFile ? { f3dFile: prev.f3dFile } : {}),
+    ...(sameDoc && prev?.lastBackedUpVersion !== undefined ? { lastBackedUpVersion: prev.lastBackedUpVersion } : {}),
+    ...(sameDoc && prev?.lastBackedUpAt ? { lastBackedUpAt: prev.lastBackedUpAt } : {}),
+  }
+  project.sourceFusion = next
+  return next
+}
+
+export function syncParameterSchema(project: Project3mf, params: ParameterInfo[]): boolean {
+  const next: CachedParameterRecord[] = params.map((p) => ({
+    name: p.name,
+    expression: p.expression,
+    comment: p.comment || '',
+    unit: p.unit || '',
+  }))
+  const prevJson = JSON.stringify(project.parameterSchema || [])
+  const nextJson = JSON.stringify(next)
+  if (prevJson === nextJson) return false
+  project.parameterSchema = next
+  return true
+}
+
+export function defaultF3dFileName(sourcePath: string, project?: Project3mf | null): string {
+  const existing = project?.sourceFusion?.f3dFile?.trim()
+  if (existing) return existing
+  return `${fileStem(sourcePath).replace(/[<>:"/\\|?*]/g, '_') || 'model'}.f3d`
+}
+
+export function f3dBackupPath(sourcePath: string, project?: Project3mf | null): string {
+  const dir = parentDir(sourcePath)
+  const fileName = defaultF3dFileName(sourcePath, project)
+  return joinFilePath(dir, fileName)
+}
+
+export function isVariantExportFresh(
+  project: Project3mf,
+  label: string,
+  params: Record<string, string> | null,
+  schema: CachedParameterRecord[],
+  currentFusionVersion: number | null,
+): { fresh: boolean; fileName: string; record: VariantExportRecord | null } {
+  const record = project.variantExports?.[label] || null
+  const fileName = record?.fileName || ''
+  if (!record) return { fresh: false, fileName, record: null }
+  const expectedHash = paramsFingerprint(params, schema)
+  if (record.paramsHash !== expectedHash) return { fresh: false, fileName, record }
+  if (currentFusionVersion !== null && record.fusionVersion !== null && record.fusionVersion !== currentFusionVersion) {
+    return { fresh: false, fileName, record }
+  }
+  return { fresh: true, fileName, record }
+}
+
+export async function backupProjectF3d(
+  bridge: BridgeClient,
+  project: Project3mf,
+  sourcePath: string,
+  options?: { force?: boolean; currentVersion?: number | null },
+): Promise<{ ok: boolean; skipped: boolean; path: string; versionNumber: number | null }> {
+  const targetPath = f3dBackupPath(sourcePath, project)
+  const currentVersion = options?.currentVersion ?? null
+  if (
+    !options?.force
+    && currentVersion !== null
+    && project.sourceFusion?.lastBackedUpVersion === currentVersion
+  ) {
+    return { ok: true, skipped: true, path: targetPath, versionNumber: currentVersion }
+  }
+  const expectedDocumentId = project.sourceFusion?.documentId || undefined
+  const res = await bridge.exportF3d(targetPath, expectedDocumentId)
+  const fileName = defaultF3dFileName(sourcePath, project)
+  const nowIso = new Date().toISOString()
+  project.sourceFusion = {
+    documentId: res.documentId || project.sourceFusion?.documentId || '',
+    documentName: project.sourceFusion?.documentName || fileStem(sourcePath),
+    ...(project.sourceFusion?.projectName ? { projectName: project.sourceFusion.projectName } : {}),
+    ...(project.sourceFusion?.folderName ? { folderName: project.sourceFusion.folderName } : {}),
+    f3dFile: fileName,
+    lastBackedUpVersion: res.versionNumber,
+    lastBackedUpAt: nowIso,
+  }
+  return { ok: res.ok, skipped: false, path: res.path, versionNumber: res.versionNumber }
+}
 
 export type AlignRow = {
   key: string
@@ -67,6 +227,9 @@ export type ExportBatchOptions = {
   variantNames?: string[]
   hasParameters?: boolean
   documentName?: string
+  expectedDocumentId?: string
+  fusionVersion?: number | null
+  parameterSchema?: CachedParameterRecord[]
   autoLayout?: boolean
   onProgress?: (message: string) => void
   shouldCancel?: () => boolean
@@ -99,6 +262,8 @@ export type ProjectSummary = {
   resolvedExportDir: string
   print: PrintChoice
   layoutStatus: LayoutStatus
+  sourceFusion: SourceFusionRecord | null
+  parameterSchema: CachedParameterRecord[]
   parts: ProjectPartSummary[]
   alignment: AlignRow[]
   variants: VariantRecord[]
@@ -241,22 +406,112 @@ export async function saveProject(
   await fs.writeBytes(targetPath, toBytes(project))
 }
 
+export type BindCandidate = {
+  doc: FusionDocumentInfo
+  alignedParts: number
+  totalParts: number
+  exactName: boolean
+  safeAutoBind: boolean
+}
+
+export function evaluateBindCandidates(
+  project: Project3mf,
+  sourcePath: string,
+  openDocuments: FusionDocumentInfo[],
+  structuresByDocId: Record<string, StructureNode[]>,
+): BindCandidate[] {
+  const totalParts = listParts(project).length
+  const stem = fileStem(sourcePath).trim().toLowerCase()
+  const savedDesigns = openDocuments.filter((doc) => Boolean(doc.id && doc.hasDesign))
+  if (!savedDesigns.length) return []
+
+  const candidates: BindCandidate[] = savedDesigns.map((doc) => {
+    const nodes = structuresByDocId[doc.id] || []
+    const alignedParts = nodes.length
+      ? computeAlignment(project, nodes).filter((row) => row.status === '已对齐').length
+      : 0
+    const exactName = doc.name.trim().toLowerCase() === stem
+    return {
+      doc,
+      alignedParts,
+      totalParts,
+      exactName,
+      safeAutoBind: false,
+    }
+  })
+
+  candidates.sort((a, b) => {
+    if (b.alignedParts !== a.alignedParts) return b.alignedParts - a.alignedParts
+    if (Number(b.exactName) !== Number(a.exactName)) return Number(b.exactName) - Number(a.exactName)
+    return Number(b.doc.isActive) - Number(a.doc.isActive)
+  })
+
+  const top = candidates[0]
+  const second = candidates[1]
+  const hasAnyStructure = savedDesigns.some((doc) => (structuresByDocId[doc.id] || []).length > 0)
+  const otherExactName = candidates.slice(1).some((item) => item.exactName)
+
+  if (totalParts > 0 && hasAnyStructure) {
+    const strictlyBetter = !second || top.alignedParts > second.alignedParts
+    if (top.alignedParts > 0 && top.alignedParts * 2 >= totalParts && strictlyBetter && !otherExactName) {
+      top.safeAutoBind = true
+    }
+  } else {
+    const exactMatches = candidates.filter((item) => item.exactName)
+    if (exactMatches.length === 1) {
+      exactMatches[0].safeAutoBind = true
+    }
+  }
+
+  return candidates
+}
+
 export async function createProjectFromModel(
   fs: FileStore,
   bridge: BridgeClient,
   targetPath: string,
   existingStructure?: StructureNode[],
-  options?: { autoLayout?: boolean },
+  options?: { autoLayout?: boolean; documentId?: string },
 ): Promise<{ project: Project3mf; targetPath: string; seededCount: number; partCount: number }> {
   const health = await bridge.getHealth()
-  if (!health.hasDesign) {
+  const requestedId = options?.documentId?.trim() || ''
+  const targetDoc = requestedId
+    ? (health.openDocuments?.find((doc) => doc.id === requestedId)
+      || (health.activeDocument?.id === requestedId ? health.activeDocument : null))
+    : (health.activeDocument || null)
+  if (!targetDoc && !health.hasDesign) {
     throw new Error('先连接 Fusion 并打开设计')
   }
+  if (targetDoc && !targetDoc.hasDesign) {
+    throw new Error('目标文档不包含设计工作空间')
+  }
+  const targetDocId = requestedId || targetDoc?.id || health.documentId || undefined
+  const targetDocName = targetDoc?.name || health.documentName || '未命名'
   const structure = existingStructure && existingStructure.length
     ? existingStructure
-    : (await bridge.getStructure()).nodes
-  const exported = await bridge.exportMesh()
-  const created = createFromFusionMesh(await fs.readBytes(exported.path), health.documentName || '未命名')
+    : (await bridge.getStructure(targetDocId)).nodes
+  let parameterSchema: CachedParameterRecord[] = []
+  try {
+    const paramsRes = await bridge.getParameters(targetDocId)
+    parameterSchema = paramsRes.parameters.map((p) => ({
+      name: p.name,
+      expression: p.expression,
+      comment: p.comment || '',
+      unit: p.unit || '',
+    }))
+  } catch {
+    parameterSchema = []
+  }
+  const exported = await bridge.exportMesh(undefined, targetDocId)
+  const created = createFromFusionMesh(await fs.readBytes(exported.path), targetDocName)
+  if (targetDoc?.id) {
+    bindProjectToDocument(created, targetDoc)
+  } else if (targetDocId) {
+    created.sourceFusion = { documentId: targetDocId, documentName: targetDocName }
+  }
+  if (parameterSchema.length > 0) {
+    created.parameterSchema = parameterSchema
+  }
   created.members = membersFromAlignment(
     alignLeaves(structure).map((node) => ({ path: node.path, keys: alignKeys(node) })),
     listParts(created).map((row) => row.part.metadata.name || ''),
@@ -302,8 +557,9 @@ export async function includeFusionNode(
   const base = recordedMembers(project, structure).filter((item) => item.path !== path)
   const existing = listParts(project).find((row) => row.part.metadata.name === resolvedName)
   let intentApplied = false
+  const expectedDocumentId = project.sourceFusion?.documentId || undefined
   if (!existing) {
-    const mesh = await bridge.exportMesh()
+    const mesh = await bridge.exportMesh(undefined, expectedDocumentId)
     includeFusionMesh(project, await fs.readBytes(mesh.path), resolvedName)
     const added = listParts(project).find((row) => row.part.metadata.name === resolvedName)
     if (added) {
@@ -365,9 +621,10 @@ export async function writeBackPartIntent(
   part: PartRecord,
   fusionPath: string,
   extras?: { material_hint?: string; print_note?: string },
+  expectedDocumentId?: string,
 ): Promise<StructureResponse> {
-  await bridge.setAttributes(fusionPath, intentPayloadFromPart(part, extras))
-  return bridge.getStructure()
+  await bridge.setAttributes(fusionPath, intentPayloadFromPart(part, extras), expectedDocumentId)
+  return bridge.getStructure(expectedDocumentId)
 }
 
 export function setProjectExportDir(
@@ -422,6 +679,8 @@ export function summarizeProject(
     resolvedExportDir: resolveExportDir(sourcePath, exportDir),
     print: printChoice(project),
     layoutStatus: detectLayoutStatus(project),
+    sourceFusion: project.sourceFusion ? { ...project.sourceFusion } : null,
+    parameterSchema: project.parameterSchema ? project.parameterSchema.map((item) => ({ ...item })) : [],
     parts,
     alignment,
     variants: project.variants.map((variant) => ({ name: variant.name, parameters: { ...variant.parameters } })),
@@ -461,6 +720,9 @@ export async function exportProjectBatch(
   let failed = 0
   let applied = false
   let cancelled = false
+  const expectedDocumentId = options.expectedDocumentId || recipe.sourceFusion?.documentId || undefined
+  const schemaForHash = options.parameterSchema || recipe.parameterSchema || []
+  const fusionVersion = options.fusionVersion ?? null
   const results: ExportJobResult[] = []
   try {
     for (let index = 0; index < jobsSpec.length; index += 1) {
@@ -473,11 +735,11 @@ export async function exportProjectBatch(
       options.onProgress?.(job.parameters ? `${job.label}：套参数` : `${job.label}：导出网格`)
       try {
         if (job.parameters) {
-          await bridge.applyParameters(job.parameters, !applied)
+          await bridge.applyParameters(job.parameters, !applied, expectedDocumentId)
           applied = true
           options.onProgress?.(`${job.label}：导出网格`)
         }
-        const mesh = await bridge.exportMesh()
+        const mesh = await bridge.exportMesh(undefined, expectedDocumentId)
         const derived = derivePackage(recipe, await fs.readBytes(mesh.path), options.documentName || fileStem(sourcePath))
         if (options.autoLayout !== false && detectLayoutStatus(recipe) !== 'manual') {
           autoLayoutProject(derived.project, { force: true })
@@ -487,6 +749,15 @@ export async function exportProjectBatch(
         }
         options.onProgress?.(`${job.label}：写入`)
         await fs.writeBytes(outputPath, toBytes(derived.project))
+        recipe.variantExports = {
+          ...(recipe.variantExports || {}),
+          [job.label]: {
+            fileName: job.fileName,
+            paramsHash: paramsFingerprint(job.parameters, schemaForHash),
+            fusionVersion,
+            exportedAt: new Date().toISOString(),
+          },
+        }
         results.push({ label: job.label, fileName: job.fileName, outputPath, ok: true, omitted: derived.omitted })
       } catch (error) {
         failed += 1
@@ -499,7 +770,7 @@ export async function exportProjectBatch(
     if (applied) {
       options.onProgress?.('恢复参数')
       try {
-        await bridge.restoreParameters()
+        await bridge.restoreParameters(expectedDocumentId)
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error))
         options.onError?.('恢复参数', err)

@@ -42,6 +42,30 @@ export type MemberRecord = {
   name: string
 }
 
+export type SourceFusionRecord = {
+  documentId: string
+  documentName: string
+  projectName?: string
+  folderName?: string
+  f3dFile?: string
+  lastBackedUpVersion?: number | null
+  lastBackedUpAt?: string
+}
+
+export type CachedParameterRecord = {
+  name: string
+  expression: string
+  comment: string
+  unit: string
+}
+
+export type VariantExportRecord = {
+  fileName: string
+  paramsHash: string
+  fusionVersion: number | null
+  exportedAt: string
+}
+
 export const DEFAULT_EXPORT_DIR = '变体'
 
 export type Project3mf = {
@@ -53,6 +77,9 @@ export type Project3mf = {
   exportDir: string
   members: MemberRecord[] | null
   autoLayout?: AutoLayoutRecord | null
+  sourceFusion?: SourceFusionRecord | null
+  parameterSchema?: CachedParameterRecord[]
+  variantExports?: Record<string, VariantExportRecord>
 }
 
 type XmlElement = {
@@ -135,6 +162,18 @@ function unzip(bytes: Uint8Array): Record<string, Uint8Array> {
   return kept
 }
 
+export function readProjectMetaFast(bytes: Uint8Array): { sourceFusion: SourceFusionRecord | null } {
+  try {
+    const files = unzipSync(bytes, { filter: (file) => file.name === VARIANTS })
+    const raw = files[VARIANTS]
+    if (!raw) return { sourceFusion: null }
+    const parsed = JSON.parse(strFromU8(raw)) as { sourceFusion?: unknown }
+    return { sourceFusion: readSourceFusion(parsed.sourceFusion) }
+  } catch {
+    return { sourceFusion: null }
+  }
+}
+
 export function readProject(bytes: Uint8Array): Project3mf {
   const files = unzip(bytes)
   const settings = files[SETTINGS] ? strFromU8(files[SETTINGS]) : ''
@@ -183,14 +222,108 @@ function readAutoLayout(value: unknown): AutoLayoutRecord | null {
   return { mode: record.mode, transforms }
 }
 
-function readVariantFile(bytes: Uint8Array | undefined): { variants: VariantRecord[]; exportDir: string; members: MemberRecord[] | null; autoLayout: AutoLayoutRecord | null } {
-  if (!bytes) return { variants: [], exportDir: DEFAULT_EXPORT_DIR, members: null, autoLayout: null }
-  const parsed = JSON.parse(strFromU8(bytes)) as { variants?: VariantRecord[]; exportDir?: unknown; members?: unknown; autoLayout?: unknown }
+function readSourceFusion(value: unknown): SourceFusionRecord | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const documentId = typeof record.documentId === 'string' ? record.documentId.trim() : ''
+  const documentName = typeof record.documentName === 'string' ? record.documentName.trim() : ''
+  if (!documentId && !documentName) return null
+  const out: SourceFusionRecord = { documentId, documentName }
+  if (typeof record.projectName === 'string' && record.projectName.trim()) out.projectName = record.projectName.trim()
+  if (typeof record.folderName === 'string' && record.folderName.trim()) out.folderName = record.folderName.trim()
+  if (typeof record.f3dFile === 'string' && record.f3dFile.trim()) out.f3dFile = record.f3dFile.trim()
+  if (typeof record.lastBackedUpVersion === 'number' && Number.isFinite(record.lastBackedUpVersion)) {
+    out.lastBackedUpVersion = record.lastBackedUpVersion
+  } else if (record.lastBackedUpVersion === null) {
+    out.lastBackedUpVersion = null
+  }
+  if (typeof record.lastBackedUpAt === 'string' && record.lastBackedUpAt.trim()) {
+    out.lastBackedUpAt = record.lastBackedUpAt.trim()
+  }
+  return out
+}
+
+function readParameterSchema(value: unknown): CachedParameterRecord[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const record = item as Record<string, unknown>
+    if (typeof record.name !== 'string' || !record.name.trim()) return []
+    return [{
+      name: record.name.trim(),
+      expression: typeof record.expression === 'string' ? record.expression : '',
+      comment: typeof record.comment === 'string' ? record.comment : '',
+      unit: typeof record.unit === 'string' ? record.unit : '',
+    }]
+  })
+}
+
+function readVariantExports(value: unknown): Record<string, VariantExportRecord> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, VariantExportRecord> = {}
+  Object.entries(value as Record<string, unknown>).forEach(([key, entry]) => {
+    if (!entry || typeof entry !== 'object') return
+    const record = entry as Record<string, unknown>
+    if (typeof record.fileName !== 'string' || !record.fileName.trim()) return
+    if (typeof record.paramsHash !== 'string') return
+    out[key] = {
+      fileName: record.fileName.trim(),
+      paramsHash: record.paramsHash,
+      fusionVersion: typeof record.fusionVersion === 'number' && Number.isFinite(record.fusionVersion) ? record.fusionVersion : null,
+      exportedAt: typeof record.exportedAt === 'string' ? record.exportedAt : '',
+    }
+  })
+  return out
+}
+
+export function paramsFingerprint(params: Record<string, string> | null, schema: CachedParameterRecord[] = []): string {
+  if (params === null) return '__original__'
+  const baseByName = new Map(schema.map((item) => [item.name, item.expression.trim()]))
+  const entries: [string, string][] = []
+  Object.entries(params).forEach(([key, rawVal]) => {
+    const val = (rawVal ?? '').trim()
+    if (!val) return
+    const base = baseByName.get(key)
+    if (base !== undefined && val === base) return
+    entries.push([key, val])
+  })
+  entries.sort((a, b) => a[0].localeCompare(b[0]))
+  const normalized: Record<string, string> = {}
+  entries.forEach(([k, v]) => {
+    normalized[k] = v
+  })
+  return JSON.stringify(normalized)
+}
+
+function readVariantFile(bytes: Uint8Array | undefined): {
+  variants: VariantRecord[]
+  exportDir: string
+  members: MemberRecord[] | null
+  autoLayout: AutoLayoutRecord | null
+  sourceFusion: SourceFusionRecord | null
+  parameterSchema?: CachedParameterRecord[]
+  variantExports?: Record<string, VariantExportRecord>
+} {
+  if (!bytes) return { variants: [], exportDir: DEFAULT_EXPORT_DIR, members: null, autoLayout: null, sourceFusion: null }
+  const parsed = JSON.parse(strFromU8(bytes)) as {
+    variants?: VariantRecord[]
+    exportDir?: unknown
+    members?: unknown
+    autoLayout?: unknown
+    sourceFusion?: unknown
+    parameterSchema?: unknown
+    variantExports?: unknown
+  }
+  const parameterSchema = readParameterSchema(parsed.parameterSchema)
+  const variantExports = readVariantExports(parsed.variantExports)
   return {
     variants: parsed.variants || [],
     exportDir: normalizeExportDir(parsed.exportDir),
     members: readMembers(parsed.members),
     autoLayout: readAutoLayout(parsed.autoLayout),
+    sourceFusion: readSourceFusion(parsed.sourceFusion),
+    ...(parameterSchema ? { parameterSchema } : {}),
+    ...(variantExports ? { variantExports } : {}),
   }
 }
 
@@ -1415,12 +1548,23 @@ export function toBytes(project: Project3mf): Uint8Array {
   const files = { ...project.files }
   if (files[MODEL]) files[MODEL] = strToU8(ensureBambuModel(strFromU8(files[MODEL])))
   files[SETTINGS] = strToU8(writeSettings(project))
-  const variantFile: { variants: VariantRecord[]; exportDir: string; members?: MemberRecord[]; autoLayout?: AutoLayoutRecord } = {
+  const variantFile: {
+    variants: VariantRecord[]
+    exportDir: string
+    members?: MemberRecord[]
+    autoLayout?: AutoLayoutRecord
+    sourceFusion?: SourceFusionRecord
+    parameterSchema?: CachedParameterRecord[]
+    variantExports?: Record<string, VariantExportRecord>
+  } = {
     variants: project.variants,
     exportDir: normalizeExportDir(project.exportDir),
   }
   if (project.members !== null) variantFile.members = project.members
   if (project.autoLayout) variantFile.autoLayout = project.autoLayout
+  if (project.sourceFusion) variantFile.sourceFusion = project.sourceFusion
+  if (project.parameterSchema && project.parameterSchema.length > 0) variantFile.parameterSchema = project.parameterSchema
+  if (project.variantExports && Object.keys(project.variantExports).length > 0) variantFile.variantExports = project.variantExports
   files[VARIANTS] = strToU8(JSON.stringify(variantFile, null, 2))
   repairProjectSettings(files)
   ensureBambuSideFiles(files, project)

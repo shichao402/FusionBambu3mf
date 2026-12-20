@@ -9,11 +9,67 @@
 ```json
 {
   "ok": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "documentId": "urn:adsk.wipprod:dm.lineage:...",
   "documentName": "当前文档",
-  "hasDesign": true
+  "hasDesign": true,
+  "activeDocument": {
+    "id": "urn:adsk.wipprod:dm.lineage:...",
+    "name": "当前文档",
+    "projectName": "Admin Project",
+    "projectId": "a.xxx",
+    "folderName": "杂七杂八",
+    "versionNumber": 5,
+    "isActive": true,
+    "isSaved": true,
+    "isModified": false,
+    "hasDesign": true,
+    "hasExternalRefs": false
+  },
+  "openDocuments": []
 }
 ```
+
+## 文档身份与防串台约定
+
+- **读接口**（`GET /parameters`、`GET /structure`）支持 `?documentId=<id>` 查询参数：若目标文档已在 Fusion 后台标签页打开，则直接读取其 `Design` 而不抢焦点；未打开时返回 HTTP `409` 与 `code: "DOCUMENT_NOT_OPEN"`。
+- **写 / 预览 / 导出接口**（`POST /parameters/apply`、`POST /parameters/restore`、`POST /export/mesh3mf`、`POST /preview/mesh`、`POST /attributes/set`、`POST /export/f3d`）接收可选字段 `expectedDocumentId`：若目标文档在后台标签页，先调用 `doc.activate()` 切到前台再执行；若未打开则返回 HTTP `409` 与 `code: "DOCUMENT_NOT_OPEN"`。
+
+## POST /document/open
+
+按「已打开标签页激活 → `findFileById` → 有界 Hub 项目扫描（最多 4 层）→ 可选本地 `f3dPath` 应急导入」顺序打开目标文档。
+
+```json
+{
+  "documentId": "urn:adsk.wipprod:dm.lineage:...",
+  "documentName": "水位阀挂架",
+  "projectName": "Admin Project",
+  "f3dPath": "F:\\models\\水位阀挂架\\水位阀挂架.f3d"
+}
+```
+
+返回：`{ "ok": true, "action": "activated|opened|imported_f3d", "document": { ... } }`。找不到时返回 `404`（`code: "DOCUMENT_NOT_FOUND"`）。
+
+## POST /document/close
+
+关闭指定文档（省略 `documentId` 时为当前活动文档）。若 `doc.isModified` 为真且未传入 `forceDiscard: true`，返回 HTTP `409`（`code: "UNSAVED_CHANGES"`），绝不静默丢弃或自动保存。
+
+```json
+{ "documentId": "urn:adsk.wipprod:dm.lineage:...", "forceDiscard": false }
+```
+
+## POST /export/f3d
+
+导出指定文档的单文件 `.f3d` 离线备份（先写同目录临时文件，成功且非空后将旧文件备份为 `.bak` 再原子替换）。若设计包含外部链接组件（`hasExternalRefs` 为真），返回 HTTP `409`（`code: "HAS_EXTERNAL_REFS"`）。
+
+```json
+{
+  "path": "F:\\models\\水位阀挂架\\水位阀挂架.f3d",
+  "expectedDocumentId": "urn:adsk.wipprod:dm.lineage:..."
+}
+```
+
+返回：`{ "ok": true, "path": "...", "documentId": "...", "versionNumber": 5 }`。
 
 ## GET /parameters
 

@@ -24,6 +24,8 @@ function diffPills(variant: VariantRecord, baseParams: ParameterInfo[]): string[
 
 export function ExportPage(props: {
   ready: boolean
+  canOperateOnFusion: boolean
+  fusionOnline: boolean
   parametersReady: boolean
   parameters: ParameterInfo[]
   exportDir: string
@@ -36,9 +38,13 @@ export function ExportPage(props: {
   layoutStatus: LayoutStatus
   autoLayout: boolean
   autoOpenBambu: boolean
+  autoBackupF3d: boolean
+  readyCachePaths: Record<string, string>
   lastJobs: ExportJobResult[]
   onToggleAutoLayout: () => void
   onToggleAutoOpenBambu: () => void
+  onToggleAutoBackupF3d: () => void
+  onOpenOrLaunchFusion: () => void
   onPickDir: () => void
   onRevealDir: () => void
   onOpenFile: (path: string) => void
@@ -55,11 +61,39 @@ export function ExportPage(props: {
   const canExport = props.exportOriginal || (props.parametersReady && props.selected.length > 0)
   const jobByLabel = new Map(props.lastJobs.map((j) => [j.label, j]))
 
+  function renderStatus(label: string) {
+    const job = jobByLabel.get(label)
+    const cachedPath = props.readyCachePaths[label]
+    if (job) {
+      if (job.ok) {
+        return (
+          <Button size="sm" variant="outline" onClick={() => props.onOpenFile(job.outputPath)}>
+            <ExternalLink className="size-3" />
+            在 Bambu 打开
+          </Button>
+        )
+      }
+      return <Badge tone="bad" title={job.error}>失败</Badge>
+    }
+    if (cachedPath) {
+      return (
+        <div className="flex items-center gap-1.5">
+          <Badge tone="good">已就绪</Badge>
+          <Button size="sm" variant="outline" onClick={() => props.onOpenFile(cachedPath)}>
+            <ExternalLink className="size-3" />
+            在 Bambu 打开
+          </Button>
+        </div>
+      )
+    }
+    return <span className="text-[12px] text-faint">待导出</span>
+  }
+
   return (
     <Page>
       <PageHeader
         title="导出"
-        description="按当前工程的零件与打印设置，批量生成原始模型与变体 3MF。未在 Bambu 手动调整排版时自动放平并摆放。"
+        description="按当前工程的零件与打印设置，批量生成原始模型与变体 3MF。已就绪的成品可直接打开 Bambu Studio，无需启动 Fusion。"
       />
       <PageScroll>
         {!props.ready ? (
@@ -67,6 +101,23 @@ export function ExportPage(props: {
         ) : (
           <div className="space-y-4">
             {!props.parametersReady && <Notice text="当前设计没有标星参数，只能导出原始模型。" />}
+            {!props.canOperateOnFusion && (
+              <Notice
+                tone="warn"
+                text={(
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {props.fusionOnline
+                        ? '绑定的 Fusion 文档尚未打开：标为「已就绪」的成品可直接送去打印；重新计算并导出需先打开绑定文档。'
+                        : 'Fusion 未启动：标为「已就绪」的成品可直接送去打印；重新计算新参数需先启动 Fusion。'}
+                    </span>
+                    <Button size="sm" variant="outline" onClick={props.onOpenOrLaunchFusion}>
+                      {props.fusionOnline ? '打开绑定文档' : '启动 Fusion'}
+                    </Button>
+                  </div>
+                )}
+              />
+            )}
             <Panel>
               <PanelHeader
                 title="导出目录"
@@ -95,6 +146,10 @@ export function ExportPage(props: {
                   <Checkbox checked={props.autoOpenBambu} onChange={props.onToggleAutoOpenBambu} />
                   <span>导出后自动在 Bambu Studio 中打开</span>
                 </label>
+                <label className="flex cursor-pointer items-center gap-2 text-ink">
+                  <Checkbox checked={props.autoBackupF3d} onChange={props.onToggleAutoBackupF3d} />
+                  <span>导出时顺手更新 .f3d 离线备份</span>
+                </label>
               </div>
 
               <div className="overflow-x-auto">
@@ -111,32 +166,15 @@ export function ExportPage(props: {
                     </tr>
                   </thead>
                   <tbody>
-                    {(() => {
-                      const job = jobByLabel.get('原始模型')
-                      return (
-                        <tr className="border-t border-line">
-                          <td className="px-4 py-2.5"><Checkbox checked={props.exportOriginal} aria-label="原始模型" onChange={props.onToggleOriginal} /></td>
-                          <td className="px-4 py-2.5 font-medium text-ink">原始模型</td>
-                          <td className="px-4 py-2.5 text-[12px] text-faint">Fusion 当前参数</td>
-                          <td className="px-4 py-2.5 font-mono text-[12px] text-muted">{props.originalFile}</td>
-                          <td className="px-4 py-2.5">
-                            {job ? (
-                              job.ok ? (
-                                <Button size="sm" variant="outline" onClick={() => props.onOpenFile(job.outputPath)}>
-                                  <ExternalLink className="size-3" />
-                                  在 Bambu 打开
-                                </Button>
-                              ) : (
-                                <Badge tone="bad" title={job.error}>失败</Badge>
-                              )
-                            ) : <span className="text-[12px] text-faint">待导出</span>}
-                          </td>
-                        </tr>
-                      )
-                    })()}
+                    <tr className="border-t border-line">
+                      <td className="px-4 py-2.5"><Checkbox checked={props.exportOriginal} aria-label="原始模型" onChange={props.onToggleOriginal} /></td>
+                      <td className="px-4 py-2.5 font-medium text-ink">原始模型</td>
+                      <td className="px-4 py-2.5 text-[12px] text-faint">Fusion 当前参数</td>
+                      <td className="px-4 py-2.5 font-mono text-[12px] text-muted">{props.originalFile}</td>
+                      <td className="px-4 py-2.5">{renderStatus('原始模型')}</td>
+                    </tr>
                     {props.variants.map((variant) => {
                       const pills = diffPills(variant, props.parameters)
-                      const job = jobByLabel.get(variant.name)
                       return (
                         <tr key={variant.name} className="border-t border-line">
                           <td className="px-4 py-2.5">
@@ -155,18 +193,7 @@ export function ExportPage(props: {
                             ) : <span className="text-[12px] text-faint">同基准</span>}
                           </td>
                           <td className="px-4 py-2.5 font-mono text-[12px] text-muted">{`${variant.name}.3mf`.replace(/[<>:"/\\|?*]/g, '_')}</td>
-                          <td className="px-4 py-2.5">
-                            {job ? (
-                              job.ok ? (
-                                <Button size="sm" variant="outline" onClick={() => props.onOpenFile(job.outputPath)}>
-                                  <ExternalLink className="size-3" />
-                                  在 Bambu 打开
-                                </Button>
-                              ) : (
-                                <Badge tone="bad" title={job.error}>失败</Badge>
-                              )
-                            ) : <span className="text-[12px] text-faint">待导出</span>}
-                          </td>
+                          <td className="px-4 py-2.5">{renderStatus(variant.name)}</td>
                         </tr>
                       )
                     })}
@@ -174,7 +201,13 @@ export function ExportPage(props: {
                 </table>
               </div>
               <PanelFooter>
-                <Button variant="accent" disabled={!canExport} onClick={props.onExport}>导出</Button>
+                {props.canOperateOnFusion ? (
+                  <Button variant="accent" disabled={!canExport} onClick={props.onExport}>导出</Button>
+                ) : props.fusionOnline ? (
+                  <Button variant="accent" disabled={!canExport} onClick={props.onExport}>打开 Fusion 并导出</Button>
+                ) : (
+                  <Button variant="accent" onClick={props.onOpenOrLaunchFusion}>启动 Fusion</Button>
+                )}
                 <Button variant="outline" onClick={props.onCancel}>取消</Button>
                 {props.progress && <span className="text-xs text-faint">{props.progress}</span>}
               </PanelFooter>

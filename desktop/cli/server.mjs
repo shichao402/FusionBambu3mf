@@ -405,8 +405,11 @@ export async function startServer({
           variantNames: Array.isArray(body.variants) ? body.variants.map(String) : undefined,
           hasParameters: params.parameters.length > 0,
           documentName: health.documentName || core.fileStem(sourcePath),
+          fusionVersion: health.activeDocument?.versionNumber ?? null,
+          parameterSchema: params.parameters,
           onWarning: (msg) => warnings.push(msg),
         })
+        await core.saveProject(fs, sourcePath, project, tree.nodes)
         sendJson(res, result.failed > 0 ? 500 : 200, {
           ok: result.failed === 0,
           ...result,
@@ -415,11 +418,51 @@ export async function startServer({
         return
       }
 
+      if (req.method === 'POST' && path === '/api/fusion/document/open') {
+        const body = await readJsonBody(req)
+        const result = await bridge.openDocument({
+          documentId: typeof body.documentId === 'string' ? body.documentId : undefined,
+          documentName: typeof body.documentName === 'string' ? body.documentName : undefined,
+          projectName: typeof body.projectName === 'string' ? body.projectName : undefined,
+          f3dPath: typeof body.f3dPath === 'string' ? body.f3dPath : undefined,
+        })
+        sendJson(res, 200, result, corsOrigin)
+        return
+      }
+
+      if (req.method === 'POST' && path === '/api/fusion/document/close') {
+        const body = await readJsonBody(req)
+        const result = await bridge.closeDocument({
+          documentId: typeof body.documentId === 'string' ? body.documentId : undefined,
+          forceDiscard: Boolean(body.forceDiscard),
+        })
+        sendJson(res, 200, result, corsOrigin)
+        return
+      }
+
+      if (req.method === 'POST' && path === '/api/project/backup-f3d') {
+        const body = await readJsonBody(req)
+        const sourcePath = requireString(body, 'path')
+        const { health, nodes } = await safeGetStructure(bridge)
+        const { project } = await core.openProject(fs, sourcePath, nodes)
+        const binding = core.resolveBindingState(project, health)
+        const result = await core.backupProjectF3d(bridge, project, sourcePath, {
+          force: Boolean(body.force),
+          currentVersion: binding.openMatch?.versionNumber ?? null,
+        })
+        if (!result.skipped) {
+          await core.saveProject(fs, sourcePath, project, nodes)
+        }
+        sendJson(res, 200, result, corsOrigin)
+        return
+      }
+
       sendJson(res, 404, { ok: false, error: `未知接口 ${req.method} ${path}` }, corsOrigin)
     } catch (error) {
-      const status = error instanceof HttpError ? error.status : 500
+      const status = error instanceof HttpError ? error.status : (typeof error?.status === 'number' ? error.status : 500)
       const message = error instanceof Error ? error.message : String(error)
-      sendJson(res, status, { ok: false, error: message }, corsOrigin)
+      const code = typeof error?.code === 'string' ? error.code : undefined
+      sendJson(res, status, { ok: false, error: message, ...(code ? { code } : {}) }, corsOrigin)
     }
   }
 

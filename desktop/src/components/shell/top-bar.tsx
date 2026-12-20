@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 
-export function TopBar({ crumbs, right }: { crumbs: string[]; right?: ReactNode }) {
+export function TopBar({ crumbs, status, right }: { crumbs: string[]; status?: ReactNode; right?: ReactNode }) {
   return (
     <header className="flex h-14 shrink-0 items-center gap-4 border-b border-line bg-canvas/85 px-5 backdrop-blur">
       <nav aria-label="位置" className="flex min-w-0 items-center gap-1">
@@ -12,6 +12,7 @@ export function TopBar({ crumbs, right }: { crumbs: string[]; right?: ReactNode 
           </span>
         ))}
       </nav>
+      {status && <div className="shrink-0">{status}</div>}
       <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">{right}</div>
     </header>
   )

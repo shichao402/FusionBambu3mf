@@ -2,6 +2,7 @@ import array
 import base64
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -10,34 +11,210 @@ import adsk.core
 import adsk.fusion
 
 ATTR_GROUP = 'FusionBambu3mf'
-_backup = None
+_backups = {}
+
+
+class BridgeError(Exception):
+    def __init__(self, status, message, extra=None):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.extra = extra or {}
 
 
 def dispatch(method, path, body):
-    if method == 'GET' and path == '/health':
-        return 200, health()
-    if method == 'GET' and path == '/parameters':
-        return 200, parameters_payload()
-    if method == 'GET' and path == '/structure':
-        return 200, structure_payload()
-    if method == 'POST' and path == '/parameters/apply':
-        return apply_parameters(body or {})
-    if method == 'POST' and path == '/parameters/restore':
-        return restore_parameters()
-    if method == 'POST' and path == '/export/mesh3mf':
-        return export_mesh(body or {})
-    if method == 'POST' and path == '/preview/mesh':
-        return preview_mesh(body or {})
-    if method == 'POST' and path == '/attributes/set':
-        return set_attributes(body or {})
-    return 404, {'error': '未知路径 {}'.format(path)}
+    payload = body if isinstance(body, dict) else {}
+    try:
+        if method == 'GET' and path == '/health':
+            return 200, health()
+        if method == 'GET' and path == '/parameters':
+            return 200, parameters_payload(payload)
+        if method == 'GET' and path == '/structure':
+            return 200, structure_payload(payload)
+        if method == 'POST' and path == '/parameters/apply':
+            return apply_parameters(payload)
+        if method == 'POST' and path == '/parameters/restore':
+            return restore_parameters(payload)
+        if method == 'POST' and path == '/export/mesh3mf':
+            return export_mesh(payload)
+        if method == 'POST' and path == '/export/f3d':
+            return export_f3d(payload)
+        if method == 'POST' and path == '/preview/mesh':
+            return preview_mesh(payload)
+        if method == 'POST' and path == '/attributes/set':
+            return set_attributes(payload)
+        if method == 'POST' and path == '/document/open':
+            return open_document(payload)
+        if method == 'POST' and path == '/document/close':
+            return close_document(payload)
+        return 404, {'error': '未知路径 {}'.format(path)}
+    except BridgeError as exc:
+        result = {'error': exc.message}
+        result.update(exc.extra)
+        return exc.status, result
+
+
+def _safe_data_file(doc):
+    try:
+        return doc.dataFile if doc else None
+    except Exception:
+        return None
+
+
+def _doc_id(doc):
+    df = _safe_data_file(doc)
+    try:
+        return str(df.id) if (df and df.id) else ''
+    except Exception:
+        return ''
+
+
+def _doc_design(doc):
+    if not doc:
+        return None
+    try:
+        products = doc.products
+        if products:
+            found = products.itemByProductType('DesignProductType')
+            design = adsk.fusion.Design.cast(found)
+            if design:
+                return design
+    except Exception:
+        pass
+    try:
+        app = adsk.core.Application.get()
+        if app and app.activeDocument == doc:
+            return adsk.fusion.Design.cast(app.activeProduct)
+    except Exception:
+        pass
+    return None
+
+
+def _has_external_refs(design):
+    if not design:
+        return False
+    try:
+        root = design.rootComponent
+        for i in range(root.occurrences.count):
+            occ = root.occurrences.item(i)
+            try:
+                if occ.isReferencedComponent:
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
+def _doc_info(doc, active_doc=None):
+    df = _safe_data_file(doc)
+    project_name = ''
+    project_id = ''
+    folder_name = ''
+    version_number = None
+    doc_id = ''
+    if df:
+        try:
+            doc_id = str(df.id) if df.id else ''
+        except Exception:
+            doc_id = ''
+        try:
+            version_number = int(df.versionNumber) if df.versionNumber is not None else None
+        except Exception:
+            version_number = None
+        try:
+            parent_project = df.parentProject
+            if parent_project:
+                project_name = str(parent_project.name or '')
+                project_id = str(parent_project.id or '')
+        except Exception:
+            pass
+        try:
+            parent_folder = df.parentFolder
+            if parent_folder:
+                folder_name = str(parent_folder.name or '')
+        except Exception:
+            pass
+    design = _doc_design(doc)
+    is_active = False
+    try:
+        is_active = bool(active_doc is not None and doc == active_doc)
+    except Exception:
+        is_active = False
+    is_saved = False
+    is_modified = False
+    try:
+        is_saved = bool(doc.isSaved)
+    except Exception:
+        is_saved = False
+    try:
+        is_modified = bool(doc.isModified)
+    except Exception:
+        is_modified = False
+    return {
+        'id': doc_id,
+        'name': str(doc.name or '') if doc else '',
+        'projectName': project_name,
+        'projectId': project_id,
+        'folderName': folder_name,
+        'versionNumber': version_number,
+        'isActive': is_active,
+        'isSaved': is_saved,
+        'isModified': is_modified,
+        'hasDesign': design is not None,
+        'hasExternalRefs': _has_external_refs(design),
+    }
+
+
+def _find_open_document(app, doc_id):
+    if not app or not doc_id:
+        return None
+    target = str(doc_id).strip()
+    if not target:
+        return None
+    for index in range(app.documents.count):
+        doc = app.documents.item(index)
+        if _doc_id(doc) == target:
+            return doc
+    return None
+
+
+def _resolve_design(expected_doc_id=None, activate=False):
+    app = adsk.core.Application.get()
+    if not app:
+        raise BridgeError(500, '无法访问 Fusion Application')
+    active_doc = app.activeDocument
+    expected = str(expected_doc_id or '').strip()
+    if expected:
+        doc = _find_open_document(app, expected)
+        if not doc:
+            raise BridgeError(
+                409,
+                '目标文档未在 Fusion 中打开（当前活动文档：{}）'.format(active_doc.name if active_doc else '无'),
+                {
+                    'code': 'DOCUMENT_NOT_OPEN',
+                    'expectedDocumentId': expected,
+                    'activeDocumentId': _doc_id(active_doc),
+                    'activeDocumentName': str(active_doc.name or '') if active_doc else '',
+                },
+            )
+        if activate and doc != active_doc:
+            doc.activate()
+            adsk.doEvents()
+            active_doc = app.activeDocument
+    else:
+        doc = active_doc
+        if not doc:
+            raise BridgeError(400, '当前没有打开的设计')
+    design = _doc_design(doc)
+    if not design:
+        raise BridgeError(400, '目标文档不包含设计工作空间')
+    return app, doc, design
 
 
 def _design():
-    app = adsk.core.Application.get()
-    design = adsk.fusion.Design.cast(app.activeProduct)
-    if not design:
-        raise RuntimeError('当前没有打开的设计')
+    app, _doc, design = _resolve_design(None, activate=False)
     return app, design
 
 
@@ -52,14 +229,154 @@ def _version():
 
 def health():
     app = adsk.core.Application.get()
-    design = adsk.fusion.Design.cast(app.activeProduct) if app else None
-    doc = app.activeDocument if app else None
+    active_doc = app.activeDocument if app else None
+    active_info = _doc_info(active_doc, active_doc) if active_doc else None
+    open_docs = []
+    if app:
+        for index in range(app.documents.count):
+            doc = app.documents.item(index)
+            open_docs.append(_doc_info(doc, active_doc))
     return {
         'ok': True,
         'version': _version(),
-        'documentName': doc.name if doc else '',
-        'hasDesign': design is not None,
+        'documentId': active_info['id'] if active_info else '',
+        'documentName': active_info['name'] if active_info else '',
+        'hasDesign': bool(active_info['hasDesign']) if active_info else False,
+        'activeDocument': active_info,
+        'openDocuments': open_docs,
     }
+
+
+def _scan_folder_for_file(folder, doc_id, doc_name, depth=0, max_depth=4):
+    if not folder or depth > max_depth:
+        return None
+    name_hit = None
+    try:
+        files = folder.dataFiles
+        for index in range(files.count):
+            df = files.item(index)
+            if doc_id and str(df.id or '') == doc_id:
+                return df
+            if not doc_id and doc_name and str(df.name or '') == doc_name:
+                return df
+            if doc_id and doc_name and str(df.name or '') == doc_name and name_hit is None:
+                name_hit = df
+    except Exception:
+        pass
+    try:
+        subfolders = folder.dataFolders
+        for index in range(subfolders.count):
+            hit = _scan_folder_for_file(subfolders.item(index), doc_id, doc_name, depth + 1, max_depth)
+            if hit:
+                if doc_id and str(hit.id or '') == doc_id:
+                    return hit
+                if name_hit is None:
+                    name_hit = hit
+    except Exception:
+        pass
+    return name_hit
+
+
+def open_document(body):
+    app = adsk.core.Application.get()
+    if not app:
+        raise BridgeError(500, '无法访问 Fusion Application')
+    doc_id = str(body.get('documentId') or '').strip()
+    doc_name = str(body.get('documentName') or '').strip()
+    project_name = str(body.get('projectName') or '').strip()
+    f3d_path = str(body.get('f3dPath') or '').strip()
+
+    if doc_id:
+        existing = _find_open_document(app, doc_id)
+        if existing:
+            if existing != app.activeDocument:
+                existing.activate()
+                adsk.doEvents()
+            return 200, {
+                'ok': True,
+                'action': 'activated',
+                'document': _doc_info(existing, app.activeDocument),
+            }
+
+    data_file = None
+    if doc_id:
+        try:
+            data_file = app.data.findFileById(doc_id)
+        except Exception:
+            data_file = None
+
+    if not data_file and (doc_id or doc_name):
+        hub = None
+        try:
+            hub = app.data.activeHub
+        except Exception:
+            hub = None
+        if hub:
+            projects = []
+            try:
+                for i in range(hub.dataProjects.count):
+                    proj = hub.dataProjects.item(i)
+                    if project_name and str(proj.name or '') == project_name:
+                        projects.insert(0, proj)
+                    else:
+                        projects.append(proj)
+            except Exception:
+                projects = []
+            for proj in projects:
+                try:
+                    hit = _scan_folder_for_file(proj.rootFolder, doc_id, doc_name, depth=0, max_depth=4)
+                except Exception:
+                    hit = None
+                if hit:
+                    data_file = hit
+                    break
+
+    if data_file:
+        doc = app.documents.open(data_file, True)
+        adsk.doEvents()
+        return 200, {
+            'ok': True,
+            'action': 'opened',
+            'document': _doc_info(doc, app.activeDocument),
+        }
+
+    if f3d_path and os.path.isfile(f3d_path):
+        options = app.importManager.createFusionArchiveImportOptions(f3d_path)
+        doc = app.importManager.importToNewDocument(options)
+        adsk.doEvents()
+        return 200, {
+            'ok': True,
+            'action': 'imported_f3d',
+            'document': _doc_info(doc, app.activeDocument),
+        }
+
+    raise BridgeError(
+        404,
+        '在 Fusion 中找不到对应文档，请确认已登录同一账号或在 Fusion 中手动打开',
+        {'code': 'DOCUMENT_NOT_FOUND'},
+    )
+
+
+def close_document(body):
+    app = adsk.core.Application.get()
+    if not app:
+        raise BridgeError(500, '无法访问 Fusion Application')
+    doc_id = str(body.get('documentId') or '').strip()
+    force_discard = bool(body.get('forceDiscard', False))
+    doc = _find_open_document(app, doc_id) if doc_id else app.activeDocument
+    if not doc:
+        return 200, {'ok': True, 'alreadyClosed': True, 'closed': False}
+    info = _doc_info(doc, app.activeDocument)
+    if info['isModified'] and not force_discard:
+        raise BridgeError(
+            409,
+            'Fusion 文档「{}」有未保存修改，请先在 Fusion 中保存，或确认丢弃修改关闭'.format(info['name']),
+            {'code': 'UNSAVED_CHANGES', 'document': info},
+        )
+    name = info['name']
+    closed = bool(doc.close(False))
+    adsk.doEvents()
+    return 200, {'ok': closed, 'closed': closed, 'documentName': name}
 
 
 def parameters():
@@ -78,8 +395,9 @@ def parameters():
     return rows
 
 
-def parameters_payload():
-    _app, design = _design()
+def parameters_payload(body=None):
+    expected = (body or {}).get('documentId') or (body or {}).get('expectedDocumentId')
+    _app, _doc, design = _resolve_design(expected, activate=False)
     favs = []
     all_rows = []
     for index in range(design.userParameters.count):
@@ -166,8 +484,7 @@ def _component_node(occurrence, parent_path):
     }
 
 
-def structure():
-    _app, design = _design()
+def _structure_for_design(design):
     root = design.rootComponent
     nodes = []
     for index in range(root.occurrences.count):
@@ -199,6 +516,11 @@ def structure():
                 'children': root_children,
             })
     return nodes
+
+
+def structure():
+    _app, design = _design()
+    return _structure_for_design(design)
 
 
 def _collect_hidden(occurrence, parent_path, out):
@@ -237,24 +559,25 @@ def _collect_hidden(occurrence, parent_path, out):
         _collect_hidden(occurrence.childOccurrences.item(index), path, out)
 
 
-def structure_payload():
-    _app, design = _design()
+def structure_payload(body=None):
+    expected = (body or {}).get('documentId') or (body or {}).get('expectedDocumentId')
+    _app, _doc, design = _resolve_design(expected, activate=False)
     root = design.rootComponent
     hidden_nodes = []
     for index in range(root.occurrences.count):
         _collect_hidden(root.occurrences.item(index), '', hidden_nodes)
     for index in range(root.bRepBodies.count):
-        body = root.bRepBodies.item(index)
-        if not body.isLightBulbOn:
+        body_item = root.bRepBodies.item(index)
+        if not body_item.isLightBulbOn:
             hidden_nodes.append({
                 'kind': 'body',
-                'name': body.name,
+                'name': body_item.name,
                 'componentName': root.name,
-                'path': body.name,
+                'path': body_item.name,
                 'reason': 'hidden',
             })
     return {
-        'nodes': structure(),
+        'nodes': _structure_for_design(design),
         'hiddenNodes': hidden_nodes,
         'designIntent': _read_attrs(design),
     }
@@ -307,7 +630,7 @@ def set_attributes(body):
     values = body.get('attributes')
     if not isinstance(values, dict):
         return 400, {'error': 'attributes 必须是对象'}
-    _app, design = _design()
+    _app, _doc, design = _resolve_design(body.get('expectedDocumentId'), activate=True)
     target_path = str(body.get('path') or '').strip()
     resolved = _resolve_attr_target(design, target_path)
     if not resolved:
@@ -339,16 +662,17 @@ def set_attributes(body):
 
 
 def apply_parameters(body):
-    global _backup
     values = body.get('parameters') or {}
     if not isinstance(values, dict) or not values:
         return 400, {'error': 'parameters 不能为空'}
-    _app, design = _design()
-    if body.get('backup', True) or _backup is None:
-        _backup = {}
+    _app, doc, design = _resolve_design(body.get('expectedDocumentId'), activate=True)
+    key = _doc_id(doc) or '__active__'
+    if body.get('backup', True) or key not in _backups:
+        saved = {}
         for index in range(design.userParameters.count):
             param = design.userParameters.item(index)
-            _backup[param.name] = param.expression
+            saved[param.name] = param.expression
+        _backups[key] = saved
     for name, expression in values.items():
         param = design.userParameters.itemByName(name)
         if not param:
@@ -358,22 +682,23 @@ def apply_parameters(body):
     return 200, {'ok': True}
 
 
-def restore_parameters():
-    global _backup
-    if not _backup:
+def restore_parameters(body=None):
+    _app, doc, design = _resolve_design((body or {}).get('expectedDocumentId'), activate=True)
+    key = _doc_id(doc) or '__active__'
+    saved = _backups.get(key)
+    if not saved:
         return 400, {'error': '没有可恢复的参数备份'}
-    _app, design = _design()
-    for name, expression in _backup.items():
+    for name, expression in saved.items():
         param = design.userParameters.itemByName(name)
         if param:
             param.expression = expression
     adsk.doEvents()
-    _backup = None
+    _backups.pop(key, None)
     return 200, {'ok': True}
 
 
 def export_mesh(body):
-    _app, design = _design()
+    _app, _doc, design = _resolve_design(body.get('expectedDocumentId'), activate=True)
     directory = body.get('directory') or tempfile.gettempdir()
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, 'fusion-mesh.3mf')
@@ -387,6 +712,47 @@ def export_mesh(body):
     if not os.path.exists(path):
         return 500, {'error': '导出没有生成文件'}
     return 200, {'path': path}
+
+
+def export_f3d(body):
+    target_path = str(body.get('path') or '').strip()
+    if not target_path:
+        return 400, {'error': 'path 不能为空'}
+    app, doc, design = _resolve_design(body.get('expectedDocumentId'), activate=True)
+    info = _doc_info(doc, app.activeDocument)
+    if info['hasExternalRefs']:
+        raise BridgeError(
+            409,
+            '该设计包含外部链接组件，Fusion 要求导出 .f3z 格式，暂不支持直接导出单文件 .f3d',
+            {'code': 'HAS_EXTERNAL_REFS'},
+        )
+    target_dir = os.path.dirname(os.path.abspath(target_path))
+    os.makedirs(target_dir, exist_ok=True)
+    stem = os.path.basename(target_path)
+    tmp_path = os.path.join(target_dir, '.tmp-{}-{}'.format(os.getpid(), stem))
+    if os.path.exists(tmp_path):
+        os.remove(tmp_path)
+    try:
+        options = design.exportManager.createFusionArchiveExportOptions(tmp_path)
+        design.exportManager.execute(options)
+        if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) <= 0:
+            raise BridgeError(500, '导出 .f3d 没有生成有效文件')
+        if os.path.exists(target_path):
+            shutil.copy2(target_path, target_path + '.bak')
+        os.replace(tmp_path, target_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+        raise
+    return 200, {
+        'ok': True,
+        'path': target_path,
+        'documentId': info['id'],
+        'versionNumber': info['versionNumber'],
+    }
 
 
 def _is_identity_matrix(arr):
@@ -506,7 +872,7 @@ def _collect_preview_meshes(occurrence, parent_path, parent_matrix, out):
 
 def preview_mesh(body):
     t0 = time.perf_counter()
-    _app, design = _design()
+    _app, _doc, design = _resolve_design(body.get('expectedDocumentId'), activate=True)
     params = body.get('parameters') or {}
     restore = body.get('restore', True)
     if not isinstance(params, dict):

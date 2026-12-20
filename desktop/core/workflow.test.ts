@@ -1,17 +1,23 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
-import type { BridgeClient, StructureNode } from './bridge'
+import type { BridgeClient, FusionDocumentInfo, Health, StructureNode } from './bridge'
 import type { FileStore } from './fs'
 import {
   adoptPartIntent,
+  backupProjectF3d,
+  bindProjectToDocument,
   createProjectFromModel,
+  evaluateBindCandidates,
   excludeFusionNode,
   exportProjectBatch,
   includeFusionNode,
+  isVariantExportFresh,
   openProject,
   patchProjectPart,
+  resolveBindingState,
   saveProject,
   summarizeProject,
+  syncParameterSchema,
   writeBackPartIntent,
 } from './workflow'
 
@@ -58,30 +64,51 @@ function createMockBridge(
     calls,
     async getHealth() {
       calls.push('health')
-      return { ok: true, version: '0.1.2', documentName: '水位阀挂架', hasDesign: true }
+      const doc: FusionDocumentInfo = {
+        id: 'urn:adsk.wipprod:dm.lineage:valve1',
+        name: '水位阀挂架',
+        projectName: 'Admin Project',
+        projectId: 'proj-1',
+        folderName: '杂七杂八',
+        versionNumber: 5,
+        isActive: true,
+        isSaved: true,
+        isModified: false,
+        hasDesign: true,
+        hasExternalRefs: false,
+      }
+      return {
+        ok: true,
+        version: '0.2.0',
+        documentId: doc.id,
+        documentName: doc.name,
+        hasDesign: true,
+        activeDocument: doc,
+        openDocuments: [doc],
+      }
     },
-    async getParameters() {
-      calls.push('parameters')
+    async getParameters(documentId) {
+      calls.push(`parameters:${documentId || ''}`)
       return { parameters: [{ name: 'water_level', expression: '140 mm', comment: '', unit: 'mm' }] }
     },
-    async getStructure() {
-      calls.push('structure')
+    async getStructure(documentId) {
+      calls.push(`structure:${documentId || ''}`)
       return { nodes, designIntent: { material_hint: 'PETG' } }
     },
-    async applyParameters(params, backup) {
-      calls.push(`apply:${backup}:${JSON.stringify(params)}`)
+    async applyParameters(params, backup, expectedDocumentId) {
+      calls.push(`apply:${backup}:${expectedDocumentId || ''}:${JSON.stringify(params)}`)
       return { ok: true }
     },
-    async restoreParameters() {
-      calls.push('restore')
+    async restoreParameters(expectedDocumentId) {
+      calls.push(`restore:${expectedDocumentId || ''}`)
       return { ok: true }
     },
-    async previewMesh() {
-      calls.push('previewMesh')
+    async previewMesh(_params, _restore, expectedDocumentId) {
+      calls.push(`previewMesh:${expectedDocumentId || ''}`)
       return { ok: true, elapsedMs: 1, parts: [] }
     },
-    async exportMesh() {
-      calls.push('exportMesh')
+    async exportMesh(_dir, expectedDocumentId) {
+      calls.push(`exportMesh:${expectedDocumentId || ''}`)
       const path = '/tmp/fusion-mesh.3mf'
       files.set(path, mesh3mf([
         { id: '1', name: '挂壁滑轨', z: '0' },
@@ -89,9 +116,38 @@ function createMockBridge(
       ]))
       return { path }
     },
-    async setAttributes(path, attributes) {
-      calls.push(`setAttributes:${path}:${JSON.stringify(attributes)}`)
+    async exportF3d(path, expectedDocumentId) {
+      calls.push(`exportF3d:${expectedDocumentId || ''}:${path}`)
+      files.set(path, strToU8('fake-f3d'))
+      return { ok: true, path, documentId: expectedDocumentId || 'urn:adsk.wipprod:dm.lineage:valve1', versionNumber: 5 }
+    },
+    async setAttributes(path, attributes, expectedDocumentId) {
+      calls.push(`setAttributes:${path}:${expectedDocumentId || ''}:${JSON.stringify(attributes)}`)
       return { ok: true, path, attributes }
+    },
+    async openDocument(req) {
+      calls.push(`openDocument:${req.documentId || req.documentName || ''}`)
+      return {
+        ok: true,
+        action: 'opened',
+        document: {
+          id: req.documentId || 'urn:adsk.wipprod:dm.lineage:valve1',
+          name: req.documentName || '水位阀挂架',
+          projectName: req.projectName || 'Admin Project',
+          projectId: 'proj-1',
+          folderName: '杂七杂八',
+          versionNumber: 5,
+          isActive: true,
+          isSaved: true,
+          isModified: false,
+          hasDesign: true,
+          hasExternalRefs: false,
+        },
+      }
+    },
+    async closeDocument(req) {
+      calls.push(`closeDocument:${req?.documentId || ''}:${Boolean(req?.forceDiscard)}`)
+      return { ok: true, closed: true, documentName: '水位阀挂架' }
     },
     ...overrides,
   }
@@ -175,8 +231,8 @@ describe('headless workflow', () => {
     patchProjectPart(project, rail.id, { metadata: { wall_loops: '6' } })
     expect(rail.metadata.wall_loops).toBe('6')
 
-    await writeBackPartIntent(bridge, rail, '挂壁滑轨:1/挂壁滑轨', { material_hint: 'PETG', print_note: '侧躺' })
-    expect(bridge.calls.some((c) => c.startsWith('setAttributes:挂壁滑轨:1/挂壁滑轨:') && c.includes('"wall_loops":"6"'))).toBe(true)
+    await writeBackPartIntent(bridge, rail, '挂壁滑轨:1/挂壁滑轨', { material_hint: 'PETG', print_note: '侧躺' }, project.sourceFusion?.documentId)
+    expect(bridge.calls.some((c) => c.startsWith('setAttributes:挂壁滑轨:1/挂壁滑轨:urn:adsk.wipprod:dm.lineage:valve1:') && c.includes('"wall_loops":"6"'))).toBe(true)
 
     expect(adoptPartIntent(project, rail.id, { wall_loops: '5' })).toBe(true)
     expect(rail.metadata.wall_loops).toBe('5')
@@ -213,18 +269,181 @@ describe('headless workflow', () => {
     expect(res.jobs[1].ok).toBe(false)
     expect(res.jobs[2].ok).toBe(true)
     expect(res.failed).toBe(1)
-    expect(bridge.calls.at(-1)).toBe('restore')
+    expect(bridge.calls.at(-1)).toBe('restore:urn:adsk.wipprod:dm.lineage:valve1')
 
     let cancelAfterFirst = false
     const cancelled = await exportProjectBatch(fs, bridge, project, '/work/valve.3mf', {
       original: false,
       variantNames: ['低水位', '高水位'],
       hasParameters: true,
+      fusionVersion: 5,
       onProgress: () => { cancelAfterFirst = true },
       shouldCancel: () => cancelAfterFirst,
     })
     expect(cancelled.cancelled).toBe(true)
     expect(cancelled.jobs).toHaveLength(1)
-    expect(bridge.calls.at(-1)).toBe('restore')
+    expect(bridge.calls.at(-1)).toBe('restore:urn:adsk.wipprod:dm.lineage:valve1')
+    expect(project.variantExports?.['低水位']?.fusionVersion).toBe(5)
+  })
+
+  it('resolves all 5 binding states, caches schema, checks export freshness, and backs up f3d incrementally', async () => {
+    const { fs, files } = createMemoryFs()
+    const bridge = createMockBridge(files, sampleNodes)
+    const { project } = await createProjectFromModel(fs, bridge, '/work/valve.3mf')
+    expect(project.sourceFusion?.documentId).toBe('urn:adsk.wipprod:dm.lineage:valve1')
+    expect(project.parameterSchema).toHaveLength(1)
+
+    const valveDoc: FusionDocumentInfo = {
+      id: 'urn:adsk.wipprod:dm.lineage:valve1',
+      name: '水位阀挂架',
+      projectName: 'Admin Project',
+      projectId: 'p1',
+      folderName: '杂七杂八',
+      versionNumber: 5,
+      isActive: true,
+      isSaved: true,
+      isModified: false,
+      hasDesign: true,
+      hasExternalRefs: false,
+    }
+    const dryboxDoc: FusionDocumentInfo = {
+      ...valveDoc,
+      id: 'urn:adsk.wipprod:dm.lineage:drybox1',
+      name: '推拉干燥盒',
+      isActive: true,
+    }
+    const makeHealth = (active: FusionDocumentInfo, open: FusionDocumentInfo[]): Health => ({
+      ok: true,
+      version: '0.2.0',
+      documentId: active.id,
+      documentName: active.name,
+      hasDesign: true,
+      activeDocument: active,
+      openDocuments: open,
+    })
+
+    // 1. offline
+    expect(resolveBindingState(project, null).status).toBe('offline')
+    // 2. active
+    expect(resolveBindingState(project, makeHealth(valveDoc, [valveDoc])).status).toBe('active')
+    // 3. background
+    const bgState = resolveBindingState(project, makeHealth(dryboxDoc, [{ ...valveDoc, isActive: false }, dryboxDoc]))
+    expect(bgState.status).toBe('background')
+    expect(bgState.canOperateOnFusion).toBe(true)
+    expect(bgState.isMismatch).toBe(false)
+    // 4. closed (mismatch)
+    const closedState = resolveBindingState(project, makeHealth(dryboxDoc, [dryboxDoc]))
+    expect(closedState.status).toBe('closed')
+    expect(closedState.canOperateOnFusion).toBe(false)
+    expect(closedState.isMismatch).toBe(true)
+    // 5. unbound
+    project.sourceFusion = null
+    expect(resolveBindingState(project, makeHealth(dryboxDoc, [dryboxDoc])).status).toBe('unbound')
+
+    const bound = bindProjectToDocument(project, valveDoc)
+    expect(bound.documentId).toBe(valveDoc.id)
+    expect(syncParameterSchema(project, [{ name: 'water_level', expression: '140 mm', comment: '', unit: 'mm' }])).toBe(false)
+    expect(syncParameterSchema(project, [{ name: 'water_level', expression: '160 mm', comment: '水位', unit: 'mm' }])).toBe(true)
+
+    // Incremental f3d backup
+    const first = await backupProjectF3d(bridge, project, '/work/valve.3mf', { currentVersion: 5 })
+    expect(first.skipped).toBe(false)
+    expect(files.has('/work/valve.f3d')).toBe(true)
+    expect(first.versionNumber).toBe(5)
+    expect((project as { sourceFusion?: { lastBackedUpVersion?: number | null } }).sourceFusion?.lastBackedUpVersion).toBe(5)
+    const skipped = await backupProjectF3d(bridge, project, '/work/valve.3mf', { currentVersion: 5 })
+    expect(skipped.skipped).toBe(true)
+    const forced = await backupProjectF3d(bridge, project, '/work/valve.3mf', { force: true, currentVersion: 5 })
+    expect(forced.skipped).toBe(false)
+
+    // Freshness check
+    const schema = project.parameterSchema || []
+    project.variants = [{ name: '高水位', parameters: { water_level: '180 mm' } }]
+    await exportProjectBatch(fs, bridge, project, '/work/valve.3mf', {
+      original: false,
+      variantNames: ['高水位'],
+      fusionVersion: 5,
+      parameterSchema: schema,
+    })
+    expect(isVariantExportFresh(project, '高水位', { water_level: '180 mm' }, schema, 5).fresh).toBe(true)
+    expect(isVariantExportFresh(project, '高水位', { water_level: '190 mm' }, schema, 5).fresh).toBe(false)
+    expect(isVariantExportFresh(project, '高水位', { water_level: '180 mm' }, schema, 6).fresh).toBe(false)
+  })
+
+  it('evaluates bind candidates safely and supports creating from a background documentId', async () => {
+    const { fs, files } = createMemoryFs()
+    const valveDoc: FusionDocumentInfo = {
+      id: 'urn:valve',
+      name: '水位阀挂架',
+      projectName: 'Admin Project',
+      projectId: 'p1',
+      folderName: '杂七杂八',
+      versionNumber: 5,
+      isActive: false,
+      isSaved: true,
+      isModified: false,
+      hasDesign: true,
+      hasExternalRefs: false,
+    }
+    const dryboxDoc: FusionDocumentInfo = {
+      ...valveDoc,
+      id: 'urn:drybox',
+      name: '推拉干燥盒',
+      isActive: true,
+    }
+    const dryboxNodes: StructureNode[] = [
+      {
+        kind: 'component',
+        name: '盒子:1',
+        componentName: '盒子',
+        path: '盒子:1',
+        children: [{ kind: 'body', name: '盒子', componentName: '盒子', path: '盒子:1/盒子', children: [] }],
+      },
+    ]
+
+    const bridge = createMockBridge(files, sampleNodes, {
+      async getHealth() {
+        return {
+          ok: true,
+          version: '0.2.0',
+          documentId: dryboxDoc.id,
+          documentName: dryboxDoc.name,
+          hasDesign: true,
+          activeDocument: dryboxDoc,
+          openDocuments: [valveDoc, dryboxDoc],
+        }
+      },
+    })
+
+    // Creating explicitly from background valveDoc binds to valveDoc, not active dryboxDoc
+    const { project } = await createProjectFromModel(fs, bridge, '/ws/水位阀挂架/水位阀挂架.3mf', undefined, {
+      documentId: valveDoc.id,
+    })
+    expect(project.sourceFusion?.documentId).toBe(valveDoc.id)
+    expect(bridge.calls.some((c) => c === `exportMesh:${valveDoc.id}`)).toBe(true)
+
+    // Matching name + matching parts => safeAutoBind
+    const clean = evaluateBindCandidates(project, '/ws/水位阀挂架/水位阀挂架.3mf', [valveDoc, dryboxDoc], {
+      [valveDoc.id]: sampleNodes,
+      [dryboxDoc.id]: dryboxNodes,
+    })
+    expect(clean[0].doc.id).toBe(valveDoc.id)
+    expect(clean[0].safeAutoBind).toBe(true)
+
+    // Misnamed file (named 水位阀挂架.3mf, but parts match 推拉干燥盒) => NOT safeAutoBind, surfaces 推拉干燥盒 first
+    const dryboxProj = (await createProjectFromModel(fs, createMockBridge(files, dryboxNodes, {
+      async exportMesh() {
+        const path = '/tmp/drybox.3mf'
+        files.set(path, mesh3mf([{ id: '1', name: '盒子', z: '0' }]))
+        return { path }
+      },
+    }), '/ws/误命名/水位阀挂架.3mf')).project
+    const conflicted = evaluateBindCandidates(dryboxProj, '/ws/误命名/水位阀挂架.3mf', [valveDoc, dryboxDoc], {
+      [valveDoc.id]: sampleNodes,
+      [dryboxDoc.id]: dryboxNodes,
+    })
+    expect(conflicted[0].doc.id).toBe(dryboxDoc.id)
+    expect(conflicted[0].alignedParts).toBe(1)
+    expect(conflicted[0].safeAutoBind).toBe(false)
   })
 })

@@ -1,10 +1,27 @@
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:17890'
 
+export type FusionDocumentInfo = {
+  id: string
+  name: string
+  projectName: string
+  projectId: string
+  folderName: string
+  versionNumber: number | null
+  isActive: boolean
+  isSaved: boolean
+  isModified: boolean
+  hasDesign: boolean
+  hasExternalRefs: boolean
+}
+
 export type Health = {
   ok: boolean
   version: string
+  documentId?: string
   documentName: string
   hasDesign: boolean
+  activeDocument?: FusionDocumentInfo | null
+  openDocuments?: FusionDocumentInfo[]
 }
 
 export type ParameterInfo = {
@@ -60,15 +77,60 @@ export type PreviewMeshResponse = {
   parts: PreviewMeshPart[]
 }
 
+export type OpenDocumentRequest = {
+  documentId?: string
+  documentName?: string
+  projectName?: string
+  f3dPath?: string
+}
+
+export type OpenDocumentResponse = {
+  ok: boolean
+  action: 'activated' | 'opened' | 'imported_f3d'
+  document: FusionDocumentInfo
+}
+
+export type CloseDocumentRequest = {
+  documentId?: string
+  forceDiscard?: boolean
+}
+
+export type CloseDocumentResponse = {
+  ok: boolean
+  closed: boolean
+  alreadyClosed?: boolean
+  documentName?: string
+}
+
+export type ExportF3dResponse = {
+  ok: boolean
+  path: string
+  documentId: string
+  versionNumber: number | null
+}
+
+export type BridgeHttpError = Error & {
+  status?: number
+  code?: string
+  payload?: Record<string, unknown>
+}
+
 export interface BridgeClient {
   getHealth(): Promise<Health>
-  getParameters(): Promise<{ parameters: ParameterInfo[]; allParameters?: (ParameterInfo & { isFavorite?: boolean })[] }>
-  getStructure(): Promise<StructureResponse>
-  applyParameters(parameters: Record<string, string>, backup: boolean): Promise<{ ok: boolean }>
-  restoreParameters(): Promise<{ ok: boolean }>
-  exportMesh(directory?: string): Promise<{ path: string }>
-  previewMesh(parameters?: Record<string, string>, restore?: boolean): Promise<PreviewMeshResponse>
-  setAttributes(path: string, attributes: Record<string, string>): Promise<SetAttributesResponse>
+  getParameters(documentId?: string): Promise<{ parameters: ParameterInfo[]; allParameters?: (ParameterInfo & { isFavorite?: boolean })[] }>
+  getStructure(documentId?: string): Promise<StructureResponse>
+  applyParameters(parameters: Record<string, string>, backup: boolean, expectedDocumentId?: string): Promise<{ ok: boolean }>
+  restoreParameters(expectedDocumentId?: string): Promise<{ ok: boolean }>
+  exportMesh(directory?: string, expectedDocumentId?: string): Promise<{ path: string }>
+  exportF3d(path: string, expectedDocumentId?: string): Promise<ExportF3dResponse>
+  previewMesh(parameters?: Record<string, string>, restore?: boolean, expectedDocumentId?: string): Promise<PreviewMeshResponse>
+  setAttributes(path: string, attributes: Record<string, string>, expectedDocumentId?: string): Promise<SetAttributesResponse>
+  openDocument(req: OpenDocumentRequest): Promise<OpenDocumentResponse>
+  closeDocument(req?: CloseDocumentRequest): Promise<CloseDocumentResponse>
+}
+
+function docQuery(documentId?: string): string {
+  return documentId ? `?documentId=${encodeURIComponent(documentId)}` : ''
 }
 
 export function createHttpBridge(baseUrl: string = DEFAULT_BRIDGE_URL): BridgeClient {
@@ -80,30 +142,60 @@ export function createHttpBridge(baseUrl: string = DEFAULT_BRIDGE_URL): BridgeCl
       headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     })
-    const payload = await response.json() as { error?: string } & T
-    if (!response.ok) throw new Error(payload.error || response.statusText)
+    const payload = await response.json() as { error?: string; code?: string } & T
+    if (!response.ok) {
+      const err = new Error(payload.error || response.statusText) as BridgeHttpError
+      err.status = response.status
+      if (typeof payload.code === 'string') err.code = payload.code
+      err.payload = payload as unknown as Record<string, unknown>
+      throw err
+    }
     return payload
   }
 
   return {
     getHealth: () => request<Health>('GET', '/health'),
-    getParameters: () => request<{ parameters: ParameterInfo[]; allParameters?: (ParameterInfo & { isFavorite?: boolean })[] }>('GET', '/parameters'),
-    getStructure: () => request<StructureResponse>('GET', '/structure'),
-    applyParameters: (parameters, backup) => request<{ ok: boolean }>('POST', '/parameters/apply', { parameters, backup }),
-    restoreParameters: () => request<{ ok: boolean }>('POST', '/parameters/restore'),
-    exportMesh: (directory) => request<{ path: string }>('POST', '/export/mesh3mf', directory ? { directory } : {}),
-    previewMesh: (parameters, restore = true) => request<PreviewMeshResponse>('POST', '/preview/mesh', { parameters: parameters || {}, restore }),
-    setAttributes: (path, attributes) => request<SetAttributesResponse>('POST', '/attributes/set', { path, attributes }),
+    getParameters: (documentId) => request<{ parameters: ParameterInfo[]; allParameters?: (ParameterInfo & { isFavorite?: boolean })[] }>('GET', `/parameters${docQuery(documentId)}`),
+    getStructure: (documentId) => request<StructureResponse>('GET', `/structure${docQuery(documentId)}`),
+    applyParameters: (parameters, backup, expectedDocumentId) => request<{ ok: boolean }>('POST', '/parameters/apply', {
+      parameters,
+      backup,
+      ...(expectedDocumentId ? { expectedDocumentId } : {}),
+    }),
+    restoreParameters: (expectedDocumentId) => request<{ ok: boolean }>('POST', '/parameters/restore', expectedDocumentId ? { expectedDocumentId } : {}),
+    exportMesh: (directory, expectedDocumentId) => request<{ path: string }>('POST', '/export/mesh3mf', {
+      ...(directory ? { directory } : {}),
+      ...(expectedDocumentId ? { expectedDocumentId } : {}),
+    }),
+    exportF3d: (path, expectedDocumentId) => request<ExportF3dResponse>('POST', '/export/f3d', {
+      path,
+      ...(expectedDocumentId ? { expectedDocumentId } : {}),
+    }),
+    previewMesh: (parameters, restore = true, expectedDocumentId) => request<PreviewMeshResponse>('POST', '/preview/mesh', {
+      parameters: parameters || {},
+      restore,
+      ...(expectedDocumentId ? { expectedDocumentId } : {}),
+    }),
+    setAttributes: (path, attributes, expectedDocumentId) => request<SetAttributesResponse>('POST', '/attributes/set', {
+      path,
+      attributes,
+      ...(expectedDocumentId ? { expectedDocumentId } : {}),
+    }),
+    openDocument: (req) => request<OpenDocumentResponse>('POST', '/document/open', req),
+    closeDocument: (req) => request<CloseDocumentResponse>('POST', '/document/close', req || {}),
   }
 }
 
 const defaultBridge = createHttpBridge()
 
 export const getHealth = () => defaultBridge.getHealth()
-export const getParameters = () => defaultBridge.getParameters()
-export const getStructure = () => defaultBridge.getStructure()
-export const applyParameters = (parameters: Record<string, string>, backup: boolean) => defaultBridge.applyParameters(parameters, backup)
-export const restoreParameters = () => defaultBridge.restoreParameters()
-export const exportMesh = (directory?: string) => defaultBridge.exportMesh(directory)
-export const previewMesh = (parameters?: Record<string, string>, restore = true) => defaultBridge.previewMesh(parameters, restore)
-export const setAttributes = (path: string, attributes: Record<string, string>) => defaultBridge.setAttributes(path, attributes)
+export const getParameters = (documentId?: string) => defaultBridge.getParameters(documentId)
+export const getStructure = (documentId?: string) => defaultBridge.getStructure(documentId)
+export const applyParameters = (parameters: Record<string, string>, backup: boolean, expectedDocumentId?: string) => defaultBridge.applyParameters(parameters, backup, expectedDocumentId)
+export const restoreParameters = (expectedDocumentId?: string) => defaultBridge.restoreParameters(expectedDocumentId)
+export const exportMesh = (directory?: string, expectedDocumentId?: string) => defaultBridge.exportMesh(directory, expectedDocumentId)
+export const exportF3d = (path: string, expectedDocumentId?: string) => defaultBridge.exportF3d(path, expectedDocumentId)
+export const previewMesh = (parameters?: Record<string, string>, restore = true, expectedDocumentId?: string) => defaultBridge.previewMesh(parameters, restore, expectedDocumentId)
+export const setAttributes = (path: string, attributes: Record<string, string>, expectedDocumentId?: string) => defaultBridge.setAttributes(path, attributes, expectedDocumentId)
+export const openDocument = (req: OpenDocumentRequest) => defaultBridge.openDocument(req)
+export const closeDocument = (req?: CloseDocumentRequest) => defaultBridge.closeDocument(req)

@@ -13,6 +13,7 @@ Fusion 薄桥加上 Tauri 桌面程序。Fusion 管几何和标星参数，一�
 - [macOS 支持决策](docs/adr/0005-macos-support.md)
 - [Fusion 打印意图决策](docs/adr/0006-fusion-print-intent.md)
 - [无头核心 / CLI / 本地 API 决策](docs/adr/0007-headless-core-cli-api.md)
+- [项目总控台、Fusion 绑定与离线备份决策](docs/adr/0008-project-hub-and-fusion-binding.md)
 - [路线](docs/roadmap/mvp.md)
 - [3MF 探测](docs/research/3mf-hierarchy.md)
 

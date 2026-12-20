@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, ExternalLink, EyeOff, LayoutGrid } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { EmptyState } from '@/components/ui/feedback'
+import { EmptyState, Notice } from '@/components/ui/feedback'
 import { Field, Input, Select } from '@/components/ui/input'
 import { Panel, PanelBody, PanelHeader } from '@/components/ui/panel'
 import { SelectableCard } from '@/components/ui/selectable-card'
@@ -60,6 +60,7 @@ export function PartsPage(props: {
   savingIntent?: boolean
   onAdoptIntent?: () => void
   onWriteIntent?: (extras: { material_hint: string; print_note: string }) => void
+  onEnsureFusion?: () => void
   onOpen: () => void
   onCreate: () => void
 }) {
@@ -247,7 +248,7 @@ export function PartsPage(props: {
                               size="sm"
                               variant="outline"
                               className="h-6 shrink-0 px-2 text-[11px]"
-                              disabled={Boolean(props.including)}
+                              disabled={!props.connected || Boolean(props.including)}
                               onClick={() => props.onInclude(item.path, item.name)}
                             >
                               {props.including === item.path ? '纳入中' : '纳入'}
@@ -291,6 +292,20 @@ export function PartsPage(props: {
 
             {/* Right main workspace: 3D preview on top + spacious 2-col editor below */}
             <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+              {!props.connected && (
+                <Notice
+                  tone="info"
+                  className="shrink-0 items-center justify-between"
+                  text={(
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>当前未连接到对应的 Fusion 文档：切片参数可离线编辑，「纳入」与「写回 Fusion」需打开绑定文档。</span>
+                      {props.onEnsureFusion && (
+                        <Button size="sm" variant="outline" onClick={props.onEnsureFusion}>在 Fusion 中打开</Button>
+                      )}
+                    </div>
+                  )}
+                />
+              )}
               {docHint && (
                 <div className="flex shrink-0 items-center gap-2 rounded-lg border border-line bg-panel px-3 py-1.5 text-[12px] text-muted">
                   <Badge tone="quiet">Fusion 设计提示</Badge>

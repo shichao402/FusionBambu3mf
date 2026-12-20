@@ -7,10 +7,14 @@ export const tauriFileStore: FileStore = {
     return getPlatform()
   },
   async readBytes(path: string): Promise<Uint8Array> {
-    const bytes = await invoke<number[]>('read_bytes', { path })
-    return Uint8Array.from(bytes)
+    const buffer = await invoke<ArrayBuffer>('read_bytes', { path })
+    return new Uint8Array(buffer)
   },
   async writeBytes(path: string, bytes: Uint8Array): Promise<void> {
-    await invoke('write_bytes', { path, bytes: Array.from(bytes) })
+    await invoke('write_bytes', bytes, {
+      headers: {
+        'x-file-path': encodeURIComponent(path),
+      },
+    })
   },
 }

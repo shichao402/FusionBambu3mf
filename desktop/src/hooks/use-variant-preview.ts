@@ -95,6 +95,7 @@ export function computePartDiffs(current: MeshPart[], baseline: MeshPart[]): Par
 export function useVariantPreview(options: {
   enabled: boolean
   connected: boolean
+  expectedDocumentId?: string
   overrides: Record<string, string>
   cacheResetKey: string
   debounceMs?: number
@@ -111,8 +112,10 @@ export function useVariantPreview(options: {
   const inFlightRef = useRef(false)
   const pendingRef = useRef<{ key: string; params: Record<string, string>; force: boolean } | null>(null)
   const activeKeyRef = useRef(canonicalKey)
-  const latestResetKeyRef = useRef(options.cacheResetKey)
+  const expectedDocRef = useRef(options.expectedDocumentId)
+  const latestResetKeyRef = useRef(`${options.expectedDocumentId || ''}::${options.cacheResetKey}`)
   activeKeyRef.current = canonicalKey
+  expectedDocRef.current = options.expectedDocumentId
 
   const drainQueue = useCallback(async () => {
     if (inFlightRef.current) return
@@ -138,7 +141,7 @@ export function useVariantPreview(options: {
     setLoading(true)
     setErrorText('')
     try {
-      const resp = await previewMesh(next.params, true)
+      const resp = await previewMesh(next.params, true, expectedDocRef.current)
       const decoded = decodePreviewMeshParts(resp.parts)
       cacheRef.current.set(next.key, { parts: decoded, elapsedMs: resp.elapsedMs })
       if (cacheRef.current.size > 30) {
@@ -169,14 +172,18 @@ export function useVariantPreview(options: {
     void drainQueue()
   }, [drainQueue])
 
-  // Clear cache only when Fusion baseline actually changes
+  // Clear cache only when bound document or Fusion baseline actually changes
   useEffect(() => {
-    if (latestResetKeyRef.current !== options.cacheResetKey) {
-      latestResetKeyRef.current = options.cacheResetKey
+    const combinedResetKey = `${options.expectedDocumentId || ''}::${options.cacheResetKey}`
+    if (latestResetKeyRef.current !== combinedResetKey) {
+      latestResetKeyRef.current = combinedResetKey
       cacheRef.current.clear()
+      setParts([])
       setBaselineParts([])
+      setStatusText('')
+      setErrorText('')
     }
-  }, [options.cacheResetKey])
+  }, [options.cacheResetKey, options.expectedDocumentId])
 
   // Ensure baseline mesh is cached once connected so part diffs always show
   useEffect(() => {
@@ -190,7 +197,7 @@ export function useVariantPreview(options: {
       const baseOnly = async () => {
         try {
           if (cacheRef.current.has('{}')) return
-          const resp = await previewMesh({}, true)
+          const resp = await previewMesh({}, true, expectedDocRef.current)
           const decoded = decodePreviewMeshParts(resp.parts)
           cacheRef.current.set('{}', { parts: decoded, elapsedMs: resp.elapsedMs })
           setBaselineParts(decoded)
