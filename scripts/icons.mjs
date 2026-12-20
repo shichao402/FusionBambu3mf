@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// 应用图标生成器：从 assets/icons/<set>/master.png 出发，产出各平台所需的全套图标资产。
+// 应用图标生成器：从 assets/icons/<set>/logo.svg 纯矢量母版出发，产出各平台所需的全套图标资产。
 //
 // 平台差异是这个脚本存在的理由：
 // - macOS 的 icns 必须自带圆角与透明留白，系统不会替你裁切。按 Apple 的 1024 网格取 824 见方、圆角 185。
 // - Windows 的 ico 必须满版，留白会让任务栏和资源管理器里的图标偏小。同时补足 20/40/128 这些 Tauri 默认不生成的尺寸。
 // - iOS 与 Android 要求满版且不透明，圆角由系统自己加。
+// - 正式版（default）同时把 logo.svg 同步到 desktop/public/logo.svg，供侧边栏品牌图标和页面 favicon 使用。
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -46,7 +47,7 @@ function parseArgs(argv) {
 function availableSets() {
   if (!existsSync(assetsDir)) return []
   return readdirSync(assetsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && existsSync(join(assetsDir, entry.name, 'master.png')))
+    .filter((entry) => entry.isDirectory() && existsSync(join(assetsDir, entry.name, 'logo.svg')))
     .map((entry) => entry.name)
     .sort()
 }
@@ -58,49 +59,72 @@ function readPngHeader(buffer, label) {
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) }
 }
 
+function parseSvg(source, label) {
+  const openMatch = source.match(/<svg\b[^>]*>/i)
+  if (!openMatch) fail(`${label} 缺少 <svg> 根标签`)
+  const openEnd = openMatch.index + openMatch[0].length
+  const closeIndex = source.toLowerCase().lastIndexOf('</svg>')
+  if (closeIndex < openEnd) fail(`${label} 缺少 </svg> 闭合标签`)
+  const viewBoxMatch = openMatch[0].match(/\bviewBox\s*=\s*["']([^"']+)["']/i)
+  if (!viewBoxMatch) fail(`${label} 缺少 viewBox 属性`)
+  const parts = viewBoxMatch[1].trim().split(/[\s,]+/).map(Number)
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) {
+    fail(`${label} viewBox 格式无效：${viewBoxMatch[1]}`)
+  }
+  const [, , width, height] = parts
+  if (width <= 0 || height <= 0) {
+    fail(`${label} viewBox 尺寸必须为正数：${viewBoxMatch[1]}`)
+  }
+  if (width !== height) {
+    fail(`矢量母版必须是正方形 viewBox，当前是 ${width}x${height}：${label}`)
+  }
+  return {
+    viewBox: parts.join(' '),
+    size: width,
+    inner: source.slice(openEnd, closeIndex),
+  }
+}
+
 function loadSet(name) {
   const dir = join(assetsDir, name)
-  const masterPath = join(dir, 'master.png')
-  if (!existsSync(masterPath)) {
+  const svgPath = join(dir, 'logo.svg')
+  if (!existsSync(svgPath)) {
     const sets = availableSets()
-    fail(`找不到图标集 ${name}：${masterPath}\n可用图标集：${sets.length ? sets.join('、') : '（无）'}`)
+    fail(`找不到图标集 ${name}：${svgPath}\n可用图标集：${sets.length ? sets.join('、') : '（无）'}`)
   }
   const configPath = join(dir, 'set.json')
   const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {}
-  const master = readFileSync(masterPath)
-  const size = readPngHeader(master, relative(root, masterPath))
-  if (size.width !== size.height) {
-    fail(`母版必须是正方形，当前是 ${size.width}x${size.height}：${masterPath}`)
-  }
-  if (size.width < canvas) {
-    console.warn(`提示：母版只有 ${size.width}px，建议至少 ${canvas}px，否则大尺寸图标会被放大插值`)
-  }
+  const svg = readFileSync(svgPath, 'utf8')
+  const parsed = parseSvg(svg, relative(root, svgPath))
   const macos = { inset: 100, radius: 185, ...(config.macos || {}) }
   const windows = { inset: 0, ...(config.windows || {}) }
   return {
     name,
     label: config.label || name,
-    master,
-    masterSize: size.width,
+    svg,
+    viewBox: parsed.viewBox,
+    viewBoxSize: parsed.size,
+    inner: parsed.inner,
     macos,
     windows,
-    androidBackground: config.androidBackground || '#0e1014',
+    androidBackground: config.androidBackground || '#0f1015',
   }
 }
 
-// 把位图包进 SVG 再交给 Tauri 的图标工具渲染，这样能用 clipPath 做出平台化的裁切，
-// 而整个过程不需要引入任何图像处理依赖。
-function shapeSvg(master, { inset, radius }) {
-  const inner = canvas - inset * 2
-  if (inner <= 0) fail(`inset ${inset} 过大，画布被吃掉`)
-  const image = `<image x="${inset}" y="${inset}" width="${inner}" height="${inner}" preserveAspectRatio="xMidYMid slice" href="data:image/png;base64,${master.toString('base64')}"/>`
+// 纯矢量合成：无内缩且无圆角时直接输出原始 logo.svg；否则用嵌套 <svg> 和 clipPath 做平台化裁切，
+// 全程保持矢量精度，不经过位图中转。
+function shapeSvg(set, { inset, radius }) {
+  if (!inset && !radius) return set.svg
+  const innerSize = canvas - inset * 2
+  if (innerSize <= 0) fail(`inset ${inset} 过大，画布被吃掉`)
+  const nested = `<svg x="${inset}" y="${inset}" width="${innerSize}" height="${innerSize}" viewBox="${set.viewBox}">${set.inner}</svg>`
   if (!radius) {
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${canvas}" height="${canvas}" viewBox="0 0 ${canvas} ${canvas}">${image}</svg>`
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${canvas}" height="${canvas}" viewBox="0 0 ${canvas} ${canvas}">${nested}</svg>`
   }
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${canvas}" height="${canvas}" viewBox="0 0 ${canvas} ${canvas}">`,
-    `<defs><clipPath id="shape"><rect x="${inset}" y="${inset}" width="${inner}" height="${inner}" rx="${radius}" ry="${radius}"/></clipPath></defs>`,
-    `<g clip-path="url(#shape)">${image}</g>`,
+    `<defs><clipPath id="__icon-clip-shape"><rect x="${inset}" y="${inset}" width="${innerSize}" height="${innerSize}" rx="${radius}" ry="${radius}"/></clipPath></defs>`,
+    `<g clip-path="url(#__icon-clip-shape)">${nested}</g>`,
     '</svg>',
   ].join('')
 }
@@ -175,8 +199,8 @@ function generate(set, output) {
   try {
     const fullSvg = join(work, 'full.svg')
     const roundedSvg = join(work, 'rounded.svg')
-    writeFileSync(fullSvg, shapeSvg(set.master, set.windows))
-    writeFileSync(roundedSvg, shapeSvg(set.master, set.macos))
+    writeFileSync(fullSvg, shapeSvg(set, set.windows))
+    writeFileSync(roundedSvg, shapeSvg(set, set.macos))
 
     const fullOut = join(work, 'full')
     const roundedOut = join(work, 'rounded')
@@ -236,10 +260,17 @@ function generate(set, output) {
       ].join('\n'))
     }
 
+    if (set.name === 'default') {
+      const publicDir = join(desktopDir, 'public')
+      mkdirSync(publicDir, { recursive: true })
+      writeFileSync(join(publicDir, 'logo.svg'), set.svg)
+    }
+
     writeFileSync(join(output, '.icon-set.json'), `${JSON.stringify({
       set: set.name,
       label: set.label,
-      masterSize: set.masterSize,
+      source: 'logo.svg',
+      viewBox: set.viewBox,
       macos: set.macos,
       windows: set.windows,
     }, null, 2)}\n`)
@@ -265,6 +296,10 @@ function check(output) {
   if (missingSizes.length) fail(`icon.ico 缺少尺寸：${missingSizes.join('、')}`)
   const png = readPngHeader(readFileSync(join(output, 'icon.png')), 'icon.png')
   if (png.width !== png.height) fail(`icon.png 不是正方形：${png.width}x${png.height}`)
+  if (output === defaultOut) {
+    const publicLogo = join(desktopDir, 'public', 'logo.svg')
+    if (!existsSync(publicLogo)) fail(`缺少前端品牌图标：${relative(root, publicLogo)}（先执行 npm run icons）`)
+  }
   console.log(`图标资产完整：ico ${sizes.join('/')}，icon.png ${png.width}x${png.height}`)
 }
 
@@ -279,7 +314,7 @@ function buildOne(name, explicitOut) {
   const set = loadSet(name)
   const output = outputFor(name, explicitOut)
   const sizes = generate(set, output)
-  console.log(`图标集 ${set.name}（${set.label}）：母版 ${set.masterSize}px`)
+  console.log(`图标集 ${set.name}（${set.label}）：矢量母版 logo.svg (${set.viewBox})`)
   console.log(`  macOS 内缩 ${set.macos.inset}px 圆角 ${set.macos.radius}px，Windows 内缩 ${set.windows.inset}px`)
   console.log(`  ico ${sizes.join('/')} -> ${relative(root, output)}`)
 }

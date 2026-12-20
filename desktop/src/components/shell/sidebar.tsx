@@ -31,9 +31,7 @@ export function Sidebar(props: {
   return (
     <aside className="flex w-[240px] shrink-0 flex-col border-r border-line bg-surface">
       <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-line px-4">
-        <span className="grid size-7 place-items-center rounded-lg bg-accent/15 text-accent-hi">
-          <Boxes className="size-4" />
-        </span>
+        <img src="/logo.svg" alt="" className="size-7 shrink-0 rounded-lg ring-1 ring-white/10" />
         <span className="min-w-0 truncate text-[13px] font-semibold tracking-tight">FusionBambu3mf</span>
       </div>
       <nav className="min-h-0 flex-1 space-y-4 overflow-y-auto p-2.5">

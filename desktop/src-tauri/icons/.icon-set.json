@@ -1,7 +1,8 @@
 {
   "set": "default",
   "label": "正式版",
-  "masterSize": 1024,
+  "source": "logo.svg",
+  "viewBox": "0 0 1024 1024",
   "macos": {
     "inset": 100,
     "radius": 185

@@ -1,6 +1,6 @@
 # 应用图标
 
-图标由脚本从母版生成，不手工改任何 `desktop/src-tauri/icons*` 下的文件。目录里的一切都是产物，改母版再重跑脚本即可。
+图标由脚本从纯矢量 `logo.svg` 母版生成，不手工改任何 `desktop/src-tauri/icons*` 或 `desktop/public/logo.svg` 下的文件。目录里的一切都是产物，改矢量母版再重跑脚本即可。
 
 ## 一键重建
 
@@ -25,11 +25,16 @@ node scripts/icons.mjs --check         # 只校验正式版资产是否齐全
 ```
 assets/icons/
   default/
-    master.png      正式版母版，1024x1024
+    logo.svg        正式版纯矢量母版（正方形 viewBox）
+    mark.svg        可选：透明背景品牌图形
+    origin.jpg      可选：设计参考原图
     set.json        平台裁切参数
   dev/
-    master.png      开发版母版，琥珀色
+    logo.svg        开发版纯矢量母版，琥珀色
     set.json
+
+desktop/public/
+  logo.svg          default/logo.svg 的同步副本，供侧边栏品牌图标与页面 favicon 使用
 
 desktop/src-tauri/
   icons/            default 的产物，tauri.conf.json 里登记的路径，随仓库提交
@@ -41,9 +46,9 @@ desktop/src-tauri/
 
 ## 换图
 
-把新的 1024x1024 正方形 PNG 覆盖到 `assets/icons/<套名>/master.png`，再跑 `npm run icons`。
+把新的纯矢量 SVG（要求带正方形 `viewBox`，例如 `viewBox="0 0 1024 1024"`）覆盖到 `assets/icons/<套名>/logo.svg`，再跑 `npm run icons`。脚本会直接用矢量嵌套与 `clipPath` 完成平台裁切（不经过位图中转），并在重建 `default` 时同步更新 `desktop/public/logo.svg`。
 
-母版要求满版、无自带圆角、无透明边距，让画面铺满整个画布。圆角和留白由脚本按平台规则自己加，这样同一张母版才能在 Windows 满版和 macOS 圆角之间复用。
+母版要求满版、无自带圆角、无透明边距，让画面铺满整个画布。圆角和留白由脚本按平台规则自己加，这样同一份矢量母版才能在 Windows 满版和 macOS 圆角之间复用。
 
 ## 平台差异
 
@@ -65,7 +70,7 @@ desktop/src-tauri/
 
 ```
 cp -r assets/icons/default assets/icons/dark
-# 换掉 master.png，改 set.json 的 label
+# 换掉 logo.svg，改 set.json 的 label
 npm run icons
 ```
 
