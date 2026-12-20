@@ -1,4 +1,4 @@
-import { Boxes, Download, SlidersHorizontal } from 'lucide-react'
+import { Boxes, Download, ExternalLink, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { EmptyState, KeyValue, Notice, Stat } from '@/components/ui/feedback'
 import { Field, Select } from '@/components/ui/input'
@@ -7,6 +7,7 @@ import { Panel, PanelBody, PanelHeader } from '@/components/ui/panel'
 import { Page, PageHeader, PageScroll } from '@/components/shell/page'
 import type { View } from '@/lib/views'
 import type { Health } from '@/bridge'
+import type { LayoutStatus } from '../../threemf/layout'
 import type { Project3mf } from '../../threemf/package'
 import { printChoice } from '../../threemf/package'
 import { BED_TYPES, PRINTERS, filamentsFor, processesFor, type FilamentPreset, type PrintPatch } from '../../threemf/presets'
@@ -29,6 +30,12 @@ function filamentGroups(filaments: FilamentPreset[], current: string): Array<[st
   return [...groups]
 }
 
+function layoutLabel(status: LayoutStatus): { value: string; tone: 'good' | 'warn' | undefined; detail: string } {
+  if (status === 'auto') return { value: '自动摆放', tone: 'good', detail: '已放平并排版到热床' }
+  if (status === 'manual') return { value: '手动摆放', tone: 'warn', detail: '保留 Bambu Studio 手动布局' }
+  return { value: '未摆放', tone: undefined, detail: '导出时将自动放平并排版' }
+}
+
 export function OverviewPage(props: {
   project: Project3mf | null
   sourcePath: string
@@ -36,8 +43,10 @@ export function OverviewPage(props: {
   healthError: string
   partCount: number
   variantCount: number
+  layoutStatus: LayoutStatus
   onOpen: () => void
   onCreate: () => void
+  onOpenBambu: () => void
   onView: (view: View) => void
   onPrint: (patch: PrintPatch) => void
 }) {
@@ -46,18 +55,25 @@ export function OverviewPage(props: {
   const processes = choice ? withCurrent(processesFor(choice.printerId), choice.processId) : []
   const filaments = choice ? filamentsFor(choice.printerId) : []
   const beds = choice ? withCurrent([...BED_TYPES], choice.bed) : []
+  const layout = layoutLabel(props.layoutStatus)
   return (
     <Page>
       <PageHeader
         title="概览"
         description="零件、变体、打印预设和导出都在这个程序里改，并自动写回当前工程。"
+        actions={props.project && (
+          <Button variant="accent" disabled={!props.sourcePath} onClick={props.onOpenBambu}>
+            <ExternalLink className="size-3.5" />
+            在 Bambu Studio 打开
+          </Button>
+        )}
       />
       <PageScroll className="space-y-4">
         {!props.health && <Notice tone="warn" text={props.healthError || '还没连上 Fusion。打开 Fusion 后，桥会自动接上。'} />}
         {!props.project ? (
           <EmptyState
             text="还没有工程"
-            hint="打开一份已有的 3MF，或从当前 Fusion 模型新建。新建后每个零件都单独列出。"
+            hint="打开一份已有的 3MF，或从当前 Fusion 模型新建。新建后每个零件都单独列出并自动放平摆放。"
             action={(
               <>
                 <Button onClick={props.onOpen}>打开</Button>
@@ -71,12 +87,12 @@ export function OverviewPage(props: {
               <Stat label="Fusion" value={props.health?.documentName || '未连接'} tone={props.health ? 'good' : 'warn'} />
               <Stat label="零件" value={String(props.partCount)} detail="与 Fusion 网格一一对应" />
               <Stat label="变体" value={String(props.variantCount)} detail="标星参数的一组取值" />
-              <Stat label="工程" value={props.sourcePath.split(/[/\\]/).pop() || '未命名'} detail="改动会写回这个文件" />
+              <Stat label="热床排版" value={layout.value} tone={layout.tone} detail={layout.detail} />
             </div>
             <NavCardGrid>
-              <NavCard icon={Boxes} title="零件" description="零件类型、壳体层数、稀疏填充" onClick={() => props.onView('parts')} />
-              <NavCard icon={SlidersHorizontal} title="变体" description="按标星参数排一组尺寸" onClick={() => props.onView('variants')} />
-              <NavCard icon={Download} title="导出" description="写出原始模型和各个变体" onClick={() => props.onView('export')} />
+              <NavCard icon={Boxes} title="零件" description="3D 预览、零件类型、壳体与填充、设计意图" onClick={() => props.onView('parts')} />
+              <NavCard icon={SlidersHorizontal} title="变体" description="纵向编辑参数、微调按钮、实时 3D 预览" onClick={() => props.onView('variants')} />
+              <NavCard icon={Download} title="导出" description="自动摆放并写出原始模型与变体，可自动打开 Bambu" onClick={() => props.onView('export')} />
             </NavCardGrid>
             <Panel>
               <PanelHeader title="当前工程" description={props.sourcePath} />

@@ -11,6 +11,8 @@ Fusion 薄桥加上 Tauri 桌面程序。Fusion 管几何和标星参数，一�
 - [应用图标](docs/icons.md)
 - [决策](docs/adr/0001-thin-bridge.md)
 - [macOS 支持决策](docs/adr/0005-macos-support.md)
+- [Fusion 打印意图决策](docs/adr/0006-fusion-print-intent.md)
+- [无头核心 / CLI / 本地 API 决策](docs/adr/0007-headless-core-cli-api.md)
 - [路线](docs/roadmap/mvp.md)
 - [3MF 探测](docs/research/3mf-hierarchy.md)
 
@@ -57,9 +59,28 @@ Fusion 薄桥加上 Tauri 桌面程序。Fusion 管几何和标星参数，一�
 
    开发版与正式版用不同的 `productName` 和 `identifier`，可以共存。其他平台直接报错退出。
 7. 更新打印预设目录：在 `desktop/` 执行 `npm run presets:sync`。它用 sparse checkout 只取 bambulab/BambuStudio 的 `resources/profiles`，再生成 `desktop/threemf/bambu-presets.json`。
-8. 更新应用图标：改动 `assets/icons/<套名>/master.png` 后，在 `desktop/` 执行 `npm run icons` 重建全部图标资产。平台差异、多套图标与母版要求见[应用图标](docs/icons.md)。
+8. 更新应用图标：改动 `assets/icons/<套名>/logo.svg` 后，在 `desktop/` 执行 `npm run icons` 重建全部图标资产。平台差异、多套图标与母版要求见[应用图标](docs/icons.md)。
 
 产品版本只写在根目录 `VERSION.json`。改版本后执行 `CI_TASK=stamp node scripts/ci.mjs`，再提交被写入的版本字段和 `bridge/payload.hash`。原始模型导出为与源文件同名的 3MF，变体为 `{变体名}.3mf`。
+
+## 无头 CLI 与本地 HTTP API
+
+业务编排已抽离到 `desktop/core/`，桌面 UI、CLI 与本地 HTTP 服务复用同一套核心（见 [ADR 0007](docs/adr/0007-headless-core-cli-api.md)）。先在 `desktop/` 执行 `npm run build`（或 `npm run build:cli`）生成 `dist-cli/core.mjs`：
+
+```bash
+# CLI（输出均为 JSON）
+node desktop/cli/fb3mf.mjs health
+node desktop/cli/fb3mf.mjs inspect
+node desktop/cli/fb3mf.mjs create ./valve.3mf
+node desktop/cli/fb3mf.mjs inspect --project ./valve.3mf
+node desktop/cli/fb3mf.mjs part set ./valve.3mf 挂壁滑轨 --meta wall_loops=6
+node desktop/cli/fb3mf.mjs export ./valve.3mf
+
+# 本地 HTTP JSON API（仅绑定 127.0.0.1，默认端口 17891）
+node desktop/cli/fb3mf.mjs serve --port 17891
+```
+
+可用接口包括 `GET /api/health`、`GET /api/fusion/state`、`GET /api/presets`、`POST /api/project/create|inspect|export|print|export-dir|variants` 以及 `POST /api/project/part/update|include|exclude|adopt-intent|writeback-intent`。
 
 ## 发行
 

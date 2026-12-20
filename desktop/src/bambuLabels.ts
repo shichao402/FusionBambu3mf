@@ -30,6 +30,22 @@ export function patternLabel(value: string): string {
   return INFILL_PATTERNS.find((item) => item.value === value)?.label || value
 }
 
+export const INTENT_KEY_LABELS: Record<string, string> = {
+  subtype: '零件类型',
+  wall_loops: '墙层数',
+  top_shell_layers: '顶部壳体层数',
+  bottom_shell_layers: '底部壳体层数',
+  sparse_infill_density: '稀疏填充密度',
+  sparse_infill_pattern: '稀疏填充图案',
+}
+
+export function intentValueLabel(key: string, value: string): string {
+  if (!value) return '未设置'
+  if (key === 'subtype') return subtypeLabel(value)
+  if (key === 'sparse_infill_pattern') return patternLabel(value)
+  return value
+}
+
 export function patternOptions(current?: string): { value: string; label: string }[] {
   if (current && !INFILL_PATTERNS.some((item) => item.value === current)) {
     return [...INFILL_PATTERNS, { value: current, label: current }]

@@ -12,6 +12,7 @@ EVENT_ID = 'FusionBambuBridge_Event'
 PORT = 17890
 
 _queue = queue.Queue()
+_busy = False
 _httpd = None
 _thread = None
 _custom_event = None
@@ -20,21 +21,28 @@ _handler = None
 
 class _ExecHandler(adsk.core.CustomEventHandler):
     def notify(self, args):
-        while True:
-            try:
-                item = _queue.get_nowait()
-            except queue.Empty:
-                return
-            method, path, body, done, box = item
-            try:
-                status, payload = fusion_ops.dispatch(method, path, body)
-                box['status'] = status
-                box['payload'] = payload
-            except Exception:
-                box['status'] = 500
-                box['payload'] = {'error': traceback.format_exc()}
-            finally:
-                done.set()
+        global _busy
+        if _busy:
+            return
+        _busy = True
+        try:
+            while True:
+                try:
+                    item = _queue.get_nowait()
+                except queue.Empty:
+                    return
+                method, path, body, done, box = item
+                try:
+                    status, payload = fusion_ops.dispatch(method, path, body)
+                    box['status'] = status
+                    box['payload'] = payload
+                except Exception:
+                    box['status'] = 500
+                    box['payload'] = {'error': traceback.format_exc()}
+                finally:
+                    done.set()
+        finally:
+            _busy = False
 
 
 class _Handler(BaseHTTPRequestHandler):

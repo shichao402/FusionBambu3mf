@@ -223,10 +223,128 @@ fn host_platform() -> String {
     if cfg!(windows) { "windows".to_string() } else { "posix".to_string() }
 }
 
+#[tauri::command]
+fn initial_file() -> Option<String> {
+    std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .find(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("3mf"))
+                .unwrap_or(false)
+                && path.is_file()
+        })
+        .map(|path| path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn open_in_bambu(path: String) -> Result<String, String> {
+    let target = PathBuf::from(&path);
+    if !target.exists() {
+        return Err(format!("文件不存在: {path}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = vec![
+            PathBuf::from(r"C:\Program Files\Bambu Studio\bambu-studio.exe"),
+        ];
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            candidates.push(PathBuf::from(pf).join("Bambu Studio").join("bambu-studio.exe"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join("Programs").join("Bambu Studio").join("bambu-studio.exe"));
+        }
+        for exe in candidates {
+            if exe.is_file() {
+                std::process::Command::new(&exe)
+                    .arg(&target)
+                    .spawn()
+                    .map_err(|error| error.to_string())?;
+                return Ok("Bambu Studio".to_string());
+            }
+        }
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path])
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok("系统默认程序".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("open")
+            .args(["-a", "BambuStudio", &path])
+            .status();
+        if matches!(status, Ok(s) if s.success()) {
+            return Ok("Bambu Studio".to_string());
+        }
+        std::process::Command::new("open")
+            .arg(&target)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok("系统默认程序".to_string());
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok("系统默认程序".to_string());
+    }
+}
+
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if !target.exists() {
+        return Err(format!("路径不存在: {path}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if target.is_file() {
+            std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{}", target.display()))
+                .spawn()
+                .map_err(|error| error.to_string())?;
+        } else {
+            std::process::Command::new("explorer.exe")
+                .arg(&target)
+                .spawn()
+                .map_err(|error| error.to_string())?;
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if target.is_file() {
+            std::process::Command::new("open")
+                .args(["-R", &path])
+                .spawn()
+                .map_err(|error| error.to_string())?;
+        } else {
+            std::process::Command::new("open")
+                .arg(&target)
+                .spawn()
+                .map_err(|error| error.to_string())?;
+        }
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let dir = if target.is_file() { target.parent().unwrap_or(&target) } else { &target };
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![sync_bridge, read_bytes, write_bytes, pick_open, pick_save, pick_dir, host_platform])
+        .invoke_handler(tauri::generate_handler![sync_bridge, read_bytes, write_bytes, pick_open, pick_save, pick_dir, host_platform, initial_file, open_in_bambu, reveal_path])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -1,10 +1,10 @@
 # 架构
 
 ```text
-desktop  --HTTP 127.0.0.1:17890-->  bridge  -->  Fusion 当前设计
-   |                                  |
-   +-- 读写源 3MF                      +-- 读参数、套参数、导出网格
-   +-- 合并后写出成品 3MF
+desktop/src (薄 UI) ─┐
+desktop/cli (CLI/API) ─┴─> desktop/core (无头编排) ─> desktop/threemf (3MF 纯 TS 库)
+                                  │
+                                  └─ HTTP 127.0.0.1:17890 ─> bridge (Fusion 插件)
 ```
 
 ## 目录
@@ -15,8 +15,10 @@ docs/adr
 docs/architecture
 docs/roadmap
 docs/research
-bridge/                 Python 插件
-desktop/                Tauri 主程序
+bridge/                 Python 插件（127.0.0.1:17890）
+desktop/core            纯 TS 无头核心（bridge、fs、workflow）
+desktop/cli             Node CLI 与回环 HTTP API（127.0.0.1:17891）
+desktop/src             Tauri 桌面前端（薄壳）
 desktop/threemf         3MF 库与 Vitest
 scripts/ci.mjs          版本戳、测试、exe/dmg、发布
 ```
@@ -25,8 +27,8 @@ scripts/ci.mjs          版本戳、测试、exe/dmg、发布
 
 ## 谁负责什么
 
-- Fusion：几何、组件树、标星参数定义、当前会话里算完的模型。
-- 源 3MF：`model_settings`、`project_settings`、`Metadata/fusion_batch_variants.json`。
+- Fusion：几何、组件树、标星参数定义、当前会话里算完的模型，以及通过 `Attributes`（分组 `FusionBambu3mf`）存储的打印意图种子层（见 [ADR 0006](../adr/0006-fusion-print-intent.md)）。
+- 源 3MF：`model_settings`、`project_settings`、`Metadata/fusion_batch_variants.json`（摆盘、多盘布局、变体和终态切片设置真相源）。
 - 成品 3MF：当时的 Fusion 网格，加上当时已保存的源配方。不回写源文件。
 
 ## 层级

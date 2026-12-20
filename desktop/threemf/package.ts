@@ -1,5 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom'
+import { readBuildItemTransforms, writeBuildItemTransforms, type AutoLayoutRecord } from './layout'
 import { equalPath, getPlatform, isAbsolutePath, joinPath, parentDir, separator, splitPath } from './paths'
 import { choiceFromParsed, emptyPrintChoice, presetSettings, writeChoice, type PrintChoice, type PrintPatch } from './presets'
 
@@ -51,6 +52,7 @@ export type Project3mf = {
   variants: VariantRecord[]
   exportDir: string
   members: MemberRecord[] | null
+  autoLayout?: AutoLayoutRecord | null
 }
 
 type XmlElement = {
@@ -168,13 +170,27 @@ function parseSettings(xml: string): { objects: ObjectRecord[]; plateXml: string
   }
 }
 
-function readVariantFile(bytes: Uint8Array | undefined): { variants: VariantRecord[]; exportDir: string; members: MemberRecord[] | null } {
-  if (!bytes) return { variants: [], exportDir: DEFAULT_EXPORT_DIR, members: null }
-  const parsed = JSON.parse(strFromU8(bytes)) as { variants?: VariantRecord[]; exportDir?: unknown; members?: unknown }
+function readAutoLayout(value: unknown): AutoLayoutRecord | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as { mode?: unknown; transforms?: unknown }
+  if (record.mode !== 'auto' && record.mode !== 'manual') return null
+  const transforms: Record<string, string> = {}
+  if (record.transforms && typeof record.transforms === 'object') {
+    Object.entries(record.transforms as Record<string, unknown>).forEach(([key, val]) => {
+      if (typeof val === 'string' && val.trim()) transforms[key] = val.trim()
+    })
+  }
+  return { mode: record.mode, transforms }
+}
+
+function readVariantFile(bytes: Uint8Array | undefined): { variants: VariantRecord[]; exportDir: string; members: MemberRecord[] | null; autoLayout: AutoLayoutRecord | null } {
+  if (!bytes) return { variants: [], exportDir: DEFAULT_EXPORT_DIR, members: null, autoLayout: null }
+  const parsed = JSON.parse(strFromU8(bytes)) as { variants?: VariantRecord[]; exportDir?: unknown; members?: unknown; autoLayout?: unknown }
   return {
     variants: parsed.variants || [],
     exportDir: normalizeExportDir(parsed.exportDir),
     members: readMembers(parsed.members),
+    autoLayout: readAutoLayout(parsed.autoLayout),
   }
 }
 
@@ -987,6 +1003,21 @@ function inheritPlacement(project: Project3mf, recipe: Project3mf): void {
     project.plateXml = parkOnFirstPlate(rewritten, missing)
   }
   if (recipe.assembleXml) project.assembleXml = inheritedAssemble(project.objects, recipe, match)
+  const recipeModelRaw = recipe.files[MODEL]
+  const derivedModelRaw = project.files[MODEL]
+  if (recipeModelRaw && derivedModelRaw) {
+    const recipeTransforms = readBuildItemTransforms(strFromU8(recipeModelRaw))
+    const mapped = new Map<string, string>()
+    project.objects.forEach((objectNode) => {
+      const recipeId = match.get(objectNode.id)
+      if (!recipeId) return
+      const tr = recipeTransforms.get(recipeId)
+      if (tr) mapped.set(objectNode.id, tr)
+    })
+    if (mapped.size) {
+      project.files[MODEL] = strToU8(writeBuildItemTransforms(strFromU8(derivedModelRaw), mapped))
+    }
+  }
 }
 
 export function derivePackage(
@@ -1032,6 +1063,7 @@ export function derivePackage(
   inheritVolumes(derived, recipe)
   derived.variants = recipe.variants.map((variant) => ({ name: variant.name, parameters: { ...variant.parameters } }))
   derived.exportDir = recipe.exportDir
+  derived.autoLayout = recipe.autoLayout ? { mode: recipe.autoLayout.mode, transforms: { ...recipe.autoLayout.transforms } } : null
   inheritPlacement(derived, recipe)
   inheritPlateSidecars(derived, recipe)
   return { project: derived, omitted }
@@ -1049,6 +1081,7 @@ export function createFromFusionMesh(bytes: Uint8Array, documentName: string): P
     variants: [],
     exportDir: DEFAULT_EXPORT_DIR,
     members: null,
+    autoLayout: null,
   }
   separateAssemblies(project)
   return project
@@ -1382,11 +1415,12 @@ export function toBytes(project: Project3mf): Uint8Array {
   const files = { ...project.files }
   if (files[MODEL]) files[MODEL] = strToU8(ensureBambuModel(strFromU8(files[MODEL])))
   files[SETTINGS] = strToU8(writeSettings(project))
-  const variantFile: { variants: VariantRecord[]; exportDir: string; members?: MemberRecord[] } = {
+  const variantFile: { variants: VariantRecord[]; exportDir: string; members?: MemberRecord[]; autoLayout?: AutoLayoutRecord } = {
     variants: project.variants,
     exportDir: normalizeExportDir(project.exportDir),
   }
   if (project.members !== null) variantFile.members = project.members
+  if (project.autoLayout) variantFile.autoLayout = project.autoLayout
   files[VARIANTS] = strToU8(JSON.stringify(variantFile, null, 2))
   repairProjectSettings(files)
   ensureBambuSideFiles(files, project)
