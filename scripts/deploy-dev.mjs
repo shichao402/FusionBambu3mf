@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,14 +22,80 @@ function run(command, args, cwd) {
 
 function ensureDevIcons() {
   const iconsDir = join(desktopDir, 'src-tauri', 'icons-dev')
-  const required = ['icon.icns', 'icon.ico', '32x32.png', '128x128.png', '128x128@2x.png']
-  if (required.every((name) => existsSync(join(iconsDir, name)))) return iconsDir
-  console.log('开发版图标缺失，先生成')
+  const required = ['icon.icns', 'icon.ico', '32x32.png', '128x128.png', '128x128@2x.png', '.icon-set.json']
+  const sources = [
+    join(root, 'assets', 'icons', 'dev', 'logo.svg'),
+    join(root, 'assets', 'icons', 'dev', 'set.json'),
+    join(root, 'scripts', 'icons.mjs'),
+  ].filter((p) => existsSync(p))
+
+  const allPresent = required.every((name) => existsSync(join(iconsDir, name)))
+  if (allPresent) {
+    let validMeta = false
+    try {
+      const meta = JSON.parse(readFileSync(join(iconsDir, '.icon-set.json'), 'utf8'))
+      validMeta = meta.set === 'dev' && meta.source === 'logo.svg'
+    } catch {
+      validMeta = false
+    }
+    const newestSource = sources.length ? Math.max(...sources.map((p) => statSync(p).mtimeMs)) : 0
+    const oldestOutput = Math.min(...required.map((name) => statSync(join(iconsDir, name)).mtimeMs))
+    if (validMeta && newestSource <= oldestOutput) return iconsDir
+  }
+
+  console.log('开发版图标缺失或已过期，重新生成')
   run('node', ['scripts/icons.mjs', '--set', 'dev'], root)
   for (const name of required) {
     if (!existsSync(join(iconsDir, name))) fail(`生成后仍缺少 ${join(iconsDir, name)}`)
   }
   return iconsDir
+}
+
+function refreshWindowsIconCache(exePath) {
+  try {
+    spawnSync('ie4uinit.exe', ['-show'], { stdio: 'ignore' })
+  } catch {
+    // 刷新图标缓存属于尽力而为，不阻断部署。
+  }
+  const psScript = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "Add-Type -TypeDefinition @'",
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public static class FusionBambuShellNotify {',
+    '  [DllImport("shell32.dll")]',
+    '  public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);',
+    '  [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHChangeNotify")]',
+    '  public static extern void SHChangeNotifyPath(int wEventId, uint uFlags, string dwItem1, IntPtr dwItem2);',
+    '}',
+    "'@",
+    '$name = $env:FB_PRODUCT_NAME',
+    '$paths = @($env:FB_ICON_EXE)',
+    "$desktop = [Environment]::GetFolderPath('Desktop')",
+    "$programs = [Environment]::GetFolderPath('Programs')",
+    'if ($desktop) { $paths += (Join-Path $desktop "$name.lnk") }',
+    'if ($programs) {',
+    '  $paths += (Join-Path $programs "$name.lnk")',
+    '  $paths += (Join-Path (Join-Path $programs $name) "$name.lnk")',
+    '}',
+    'foreach ($p in $paths) {',
+    '  if ($p -and (Test-Path -LiteralPath $p)) {',
+    "    if ($p.EndsWith('.lnk', [StringComparison]::OrdinalIgnoreCase)) {",
+    '      try { (Get-Item -LiteralPath $p).LastWriteTime = Get-Date } catch {}',
+    '    }',
+    '    [FusionBambuShellNotify]::SHChangeNotifyPath(0x00002000, 0x0005, $p, [IntPtr]::Zero)',
+    '  }',
+    '}',
+    '[FusionBambuShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)',
+  ].join('\n')
+  try {
+    spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      env: { ...process.env, FB_ICON_EXE: exePath, FB_PRODUCT_NAME: productName },
+      stdio: 'ignore',
+    })
+  } catch {
+    // 刷新图标缓存属于尽力而为，不阻断部署。
+  }
 }
 
 function writeDevConfig() {
@@ -75,6 +141,7 @@ function deployWindows(configPath) {
 
   const exe = join(dest, `${productName}.exe`)
   if (!existsSync(exe)) fail(`安装后没有找到 ${exe}`)
+  refreshWindowsIconCache(exe)
   return exe
 }
 
